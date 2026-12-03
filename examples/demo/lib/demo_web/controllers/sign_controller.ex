@@ -14,7 +14,13 @@ defmodule DemoWeb.SignController do
   alias Demo.Signing
 
   @session_key "countersign"
-  @session_seconds 30 * 60
+  @session_seconds Requests.verification_seconds()
+
+  # The config is built once per request, here at the boundary, and passed
+  # down to every Countersign call the action makes.
+  plug :put_signing_config
+
+  defp put_signing_config(conn, _opts), do: assign(conn, :signing_config, Signing.config())
 
   def landing(conn, %{"token" => token}) do
     with_request(conn, token, fn request ->
@@ -24,7 +30,7 @@ defmodule DemoWeb.SignController do
 
   def send_code(conn, %{"token" => token}) do
     with_request(conn, token, fn request ->
-      case Requests.request_code(Signing.config(), request) do
+      case Requests.request_code(conn.assigns.signing_config, request) do
         :ok ->
           render(conn, :code, token: token, request: request, form: to_form(%{}, as: :code))
 
@@ -38,7 +44,7 @@ defmodule DemoWeb.SignController do
 
   def verify(conn, %{"token" => token, "code" => %{"code" => code}}) do
     with_request(conn, token, fn request ->
-      case Requests.verify_code(Signing.config(), request, String.trim(code)) do
+      case Requests.verify_code(conn.assigns.signing_config, request, String.trim(code)) do
         {:ok, verified} ->
           conn
           |> put_session(@session_key, %{
@@ -61,7 +67,7 @@ defmodule DemoWeb.SignController do
         token: token,
         request: request,
         agreement: Agreements.get_agreement!(request.subject_id),
-        disclosure: Signing.config().disclosure.text,
+        disclosure: conn.assigns.signing_config.disclosure.text,
         form: to_form(%{"signer_name" => request.signer_name}, as: :signature)
       )
     end)
@@ -69,7 +75,7 @@ defmodule DemoWeb.SignController do
 
   def sign(conn, %{"token" => token, "signature" => params}) do
     with_verified(conn, token, fn request ->
-      config = Signing.config()
+      config = conn.assigns.signing_config
 
       input = %{
         signer_name: String.trim(params["signer_name"] || ""),
@@ -78,7 +84,7 @@ defmodule DemoWeb.SignController do
         user_agent: conn |> get_req_header("user-agent") |> List.first()
       }
 
-      with "true" <- params["consent"] || {:error, :no_consent},
+      with true <- params["consent"] == "true" || {:error, :no_consent},
            true <- input.signer_name != "" || {:error, :no_name},
            {:ok, consented} <- Requests.consent(config, request, Map.take(input, [:ip_address])),
            {:ok, _signed} <- Requests.sign(config, consented, input) do
@@ -95,7 +101,7 @@ defmodule DemoWeb.SignController do
   end
 
   defp with_request(conn, token, fun) do
-    case Requests.open(Signing.config(), token) do
+    case Requests.open(conn.assigns.signing_config, token) do
       {:ok, request} -> fun.(request)
       {:error, :not_found} -> dead(conn, :not_found)
       {:error, {:unusable, _request}} -> dead(conn, :gone)

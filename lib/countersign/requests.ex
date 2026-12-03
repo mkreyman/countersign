@@ -26,6 +26,7 @@ defmodule Countersign.Requests do
   @code_window_limit 3
   @day_ms :timer.hours(24)
   @codes_per_request_per_day 10
+  @verification_seconds 30 * 60
 
   @typedoc "Which subject a send is for, and who sent it."
   @type subject_ref :: %{
@@ -137,7 +138,8 @@ defmodule Countersign.Requests do
   #{@codes_per_request_per_day} per request per day, and the host's
   `c:Countersign.Host.codes_per_day/1` per scope, through
   `c:Countersign.Host.check_rate/3`. Answers `:ok`,
-  `{:error, :rate_limited}`, `{:error, :unusable}` or the delivery's error.
+  `{:error, :rate_limited}`, `{:error, :unusable}` or the delivery's error;
+  a permanent delivery failure also fails the request (`deliver_link/3`).
   """
   @spec request_code(Config.t(), Request.t()) :: :ok | {:error, term()}
   def request_code(%Config{} = config, %Request{} = request) do
@@ -148,6 +150,7 @@ defmodule Countersign.Requests do
          code = Code.generate(),
          {:ok, _code} <- insert_code(config, request, code, now) do
       config.delivery.deliver_code(with_address(config, request), code)
+      |> after_delivery(config, request)
     end
   end
 
@@ -189,28 +192,29 @@ defmodule Countersign.Requests do
   disclosure (`Countersign.Config` `:disclosure`): `consented_at`,
   `consent_version` and `consent_sha256`.
 
-  The request must be live and its code verified. Answers
+  The request row is locked `FOR UPDATE` and re-checked, so a request
+  signed or superseded since the caller loaded it is refused. It must be
+  live and its code verified within the last
+  #{div(@verification_seconds, 60)} minutes. Answers
   `{:error, :no_disclosure}` when the config carries none, and
-  `{:error, :not_verified}` before a code was verified.
+  `{:error, :not_verified}` before a code was verified or once the
+  verification is older than that.
+
+  A verification belongs to the row, not to a caller: the host must bind it
+  to the signer's session (the demo keeps the verified request id in the
+  session) so that only the browser that entered the code can consent and
+  sign.
   """
   @spec consent(Config.t(), Request.t(), meta()) :: {:ok, Request.t()} | {:error, term()}
   def consent(%Config{disclosure: nil}, %Request{}, _meta), do: {:error, :no_disclosure}
 
-  def consent(%Config{disclosure: disclosure} = config, %Request{} = request, meta) do
-    now = config.host.now()
-
-    cond do
-      not Request.live?(request, now) ->
-        {:error, :unusable}
-
-      is_nil(request.verified_at) ->
-        {:error, :not_verified}
-
-      true ->
+  def consent(%Config{disclosure: disclosure} = config, %Request{id: id}, meta) do
+    transaction(config, fn ->
+      with {:ok, locked} <- lock_request(config, id, :consent) do
         request =
-          request
+          locked
           |> change(
-            consented_at: now,
+            consented_at: config.host.now(),
             consent_version: disclosure.version,
             consent_sha256: disclosure.sha256
           )
@@ -218,20 +222,27 @@ defmodule Countersign.Requests do
 
         :ok = config.host.audit(:consent, request, meta)
         {:ok, request}
-    end
+      end
+    end)
   end
+
+  @doc "How long a verified code lets a signer consent and sign, in seconds."
+  @spec verification_seconds() :: pos_integer()
+  def verification_seconds, do: @verification_seconds
 
   @doc """
   Signs the request.
 
   In one transaction: the host's subject lock first, then the request row
-  locked `FOR UPDATE` and re-checked (live, verified, consented), the subject
+  locked `FOR UPDATE` and re-checked (live, verified within
+  `verification_seconds/0`, consented), the subject
   fetched and its content hash compared with the hash the request was sent
   against, then `c:Countersign.Signable.record_signature/4`, and finally the
   request marked `signed` with the returned `signature_ref`.
 
   A changed subject (by hash, or `{:error, :changed}` from the host) marks
-  the request `superseded` and answers `{:error, :changed}`;
+  the request `superseded`, audits and notifies `:supersede`, and answers
+  `{:error, :changed}`;
   `{:error, :already_signed}` and any other host error roll back.
   """
   @spec sign(Config.t(), Request.t(), Countersign.Signable.input() | map()) ::
@@ -250,7 +261,7 @@ defmodule Countersign.Requests do
             request.subject_id
           )
 
-        with {:ok, locked} <- lock_signable_request(config, request.id),
+        with {:ok, locked} <- lock_request(config, request.id, :sign),
              {:ok, subject} <- fetch_signable(config, locked) do
           record(config, locked, subject, signature_input, meta)
         end
@@ -270,11 +281,15 @@ defmodule Countersign.Requests do
     end
   end
 
-  @doc "The signing link for `request`, rebuilt from its encrypted last token."
+  @doc """
+  The signing link for `request`, rebuilt from its encrypted last token:
+  `base_url`, then `sign_path` (`Countersign.Config`, default `"/sign"`),
+  then the token.
+  """
   @spec link_url(Config.t(), Request.t()) :: {:ok, String.t()} | :error
   def link_url(%Config{} = config, %Request{last_token_ciphertext: ciphertext}) do
     with {:ok, token} <- Crypto.decrypt(config, :token, ciphertext) do
-      {:ok, config.base_url <> "/sign/" <> token}
+      {:ok, config.base_url <> config.sign_path <> "/" <> token}
     end
   end
 
@@ -282,13 +297,22 @@ defmodule Countersign.Requests do
   Delivers the request's link through `c:Countersign.Delivery.deliver_link/3`.
   The delivery job of a later release calls this; a host may call it
   directly after `send/3`.
+
+  `{:error, {:permanent, reason}}` from the delivery marks a still-pending
+  request `failed` with `failed_reason`, clears its token, audits and
+  notifies `:fail`, and is answered as is; the role is then free for a new
+  `send/3`. `{:error, :retry}` changes nothing.
   """
   @spec deliver_link(Config.t(), Request.t(), Countersign.Delivery.link_kind()) ::
           Countersign.Delivery.result() | {:error, :no_token}
   def deliver_link(%Config{} = config, %Request{} = request, kind \\ :initial) do
     case link_url(config, request) do
-      {:ok, url} -> config.delivery.deliver_link(with_address(config, request), url, kind)
-      :error -> {:error, :no_token}
+      {:ok, url} ->
+        config.delivery.deliver_link(with_address(config, request), url, kind)
+        |> after_delivery(config, request)
+
+      :error ->
+        {:error, :no_token}
     end
   end
 
@@ -298,6 +322,35 @@ defmodule Countersign.Requests do
     {:ok, address} = Crypto.decrypt(config, :address, ciphertext)
     %{request | address: address}
   end
+
+  # -- delivery ---------------------------------------------------------------
+
+  # A permanent failure ends the request: only a pending row moves, so a
+  # request signed or failed meanwhile is left as it is and not reported twice.
+  defp after_delivery({:error, {:permanent, reason}} = error, config, %Request{id: id}) do
+    now = config.host.now()
+
+    case config.repo.update_all(
+           from(r in Request, where: r.id == ^id and r.status == ^:pending, select: r),
+           set: [
+             status: :failed,
+             failed_reason: inspect(reason),
+             last_token_ciphertext: nil,
+             updated_at: now
+           ]
+         ) do
+      {1, [failed]} ->
+        :ok = config.host.audit(:fail, failed, %{})
+        :ok = config.host.notify(:fail, failed)
+
+      {0, _} ->
+        :ok
+    end
+
+    error
+  end
+
+  defp after_delivery(result, _config, _request), do: result
 
   # -- send -------------------------------------------------------------------
 
@@ -471,18 +524,26 @@ defmodule Countersign.Requests do
 
   # -- sign -------------------------------------------------------------------
 
-  defp lock_signable_request(config, id) do
+  # The request row, locked FOR UPDATE inside the caller's transaction and
+  # re-checked there: live, verified recently enough, and for a signature
+  # also consented.
+  defp lock_request(config, id, step) do
     request = config.repo.one(from(r in Request, where: r.id == ^id, lock: "FOR UPDATE"))
     now = config.host.now()
 
     cond do
       is_nil(request) -> {:error, :not_found}
       not Request.live?(request, now) -> {:error, :unusable}
-      is_nil(request.verified_at) -> {:error, :not_verified}
-      is_nil(request.consented_at) -> {:error, :not_consented}
+      not verified?(request, now) -> {:error, :not_verified}
+      step == :sign and is_nil(request.consented_at) -> {:error, :not_consented}
       true -> {:ok, request}
     end
   end
+
+  defp verified?(%Request{verified_at: nil}, _now), do: false
+
+  defp verified?(%Request{verified_at: verified_at}, now),
+    do: DateTime.diff(now, verified_at, :second) <= @verification_seconds
 
   defp record(config, request, subject, input, meta) do
     if config.signable.content_hash(subject) == request.content_sha256 do
@@ -493,13 +554,13 @@ defmodule Countersign.Requests do
           {:ok, signed}
 
         {:error, :changed} ->
-          {:ok, {:superseded, supersede!(config, request)}}
+          {:ok, {:superseded, supersede!(config, request, meta)}}
 
         {:error, reason} ->
           {:error, reason}
       end
     else
-      {:ok, {:superseded, supersede!(config, request)}}
+      {:ok, {:superseded, supersede!(config, request, meta)}}
     end
   end
 
@@ -516,10 +577,14 @@ defmodule Countersign.Requests do
     |> config.repo.update!()
   end
 
-  defp supersede!(config, request) do
-    request
-    |> change(status: :superseded, last_token_ciphertext: nil)
-    |> config.repo.update!()
+  defp supersede!(config, request, meta) do
+    superseded =
+      request
+      |> change(status: :superseded, last_token_ciphertext: nil)
+      |> config.repo.update!()
+
+    :ok = config.host.audit(:supersede, superseded, meta)
+    superseded
   end
 
   # -- shared -----------------------------------------------------------------

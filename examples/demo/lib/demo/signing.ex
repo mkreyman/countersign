@@ -14,7 +14,11 @@ defmodule Demo.Signing do
   browser to read and sign. You can download a copy after you sign.
   """
 
-  @doc "The Countersign configuration, built at the boundary from the endpoint's own settings."
+  @doc """
+  The Countersign configuration, built at the boundary from the endpoint's
+  own settings. Callers build it once per request and pass it down
+  (`DemoWeb.SignController`'s plug), rather than calling this per step.
+  """
   def config do
     Countersign.Config.new!(
       repo: Demo.Repo,

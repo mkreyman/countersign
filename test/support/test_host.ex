@@ -75,6 +75,12 @@ defmodule Countersign.TestHost do
   @doc "Turns signing on or off for the scope."
   def set_enabled(scope_id, enabled?), do: update(scope_id, &%{&1 | enabled: enabled?})
 
+  @doc "What every delivery for the scope answers from now on (default `:ok`)."
+  def set_delivery_result(scope_id, result),
+    do: update(scope_id, &%{&1 | delivery_result: result})
+
+  defp delivery_result(scope_id), do: Agent.get(agent(scope_id), & &1.delivery_result)
+
   @doc "The 64-character hex SHA-256 of `content`."
   def hash(content), do: :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)
 
@@ -190,11 +196,13 @@ defmodule Countersign.TestHost do
   @impl Countersign.Delivery
   def deliver_link(%Request{} = request, url, kind) do
     record(request.scope_id, :deliveries, {:link, request.id, request.address, url, kind})
+    delivery_result(request.scope_id)
   end
 
   @impl Countersign.Delivery
   def deliver_code(%Request{} = request, code) do
     record(request.scope_id, :deliveries, {:code, request.id, request.address, code})
+    delivery_result(request.scope_id)
   end
 
   @impl Countersign.Delivery
@@ -205,6 +213,7 @@ defmodule Countersign.TestHost do
   defp initial_state do
     %{
       enabled: true,
+      delivery_result: :ok,
       subjects: %{},
       signatures: [],
       deliveries: [],

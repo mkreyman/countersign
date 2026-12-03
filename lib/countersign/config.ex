@@ -20,10 +20,13 @@ defmodule Countersign.Config do
   `:disclosure`, when given, is `%{version: pos_integer, text: String.t}`
   (an optional `:sha256` must match the text); it is the electronic-records
   disclosure a signer accepts before signing.
+
+  `:sign_path`, default `"/sign"`, is where the host mounts the signing page;
+  a link is `base_url <> sign_path <> "/" <> token`.
   """
 
   @enforce_keys [:repo, :host, :signable, :delivery, :base_url, :secret_key_base]
-  defstruct @enforce_keys ++ [:disclosure]
+  defstruct @enforce_keys ++ [:disclosure, sign_path: "/sign"]
 
   @type disclosure :: %{version: pos_integer(), text: String.t(), sha256: String.t()}
 
@@ -34,7 +37,8 @@ defmodule Countersign.Config do
           delivery: module(),
           base_url: String.t(),
           secret_key_base: String.t(),
-          disclosure: disclosure() | nil
+          disclosure: disclosure() | nil,
+          sign_path: String.t()
         }
 
   @behaviours [
@@ -52,12 +56,12 @@ defmodule Countersign.Config do
   that cannot be loaded or does not export every callback of its behaviour,
   a repo that is not an `Ecto.Repo`, a `base_url` that is not an absolute
   http(s) URL, a `secret_key_base` shorter than #{@min_secret_bytes} bytes,
-  or a malformed `:disclosure`.
+  a malformed `:disclosure`, or a `:sign_path` that is not an absolute path.
   """
   @spec new!(keyword() | map()) :: t()
   def new!(opts) when is_list(opts) or is_map(opts) do
     opts = Map.new(opts)
-    allowed = @enforce_keys ++ [:disclosure]
+    allowed = @enforce_keys ++ [:disclosure, :sign_path]
 
     case Enum.reject(@enforce_keys, &(Map.get(opts, &1) != nil)) do
       [] -> :ok
@@ -84,7 +88,8 @@ defmodule Countersign.Config do
       delivery: opts.delivery,
       base_url: String.trim_trailing(opts.base_url, "/"),
       secret_key_base: opts.secret_key_base,
-      disclosure: disclosure!(Map.get(opts, :disclosure))
+      disclosure: disclosure!(Map.get(opts, :disclosure)),
+      sign_path: sign_path!(Map.get(opts, :sign_path, "/sign"))
     }
   end
 
@@ -157,6 +162,23 @@ defmodule Countersign.Config do
     raise ArgumentError,
           "Countersign.Config: :secret_key_base must be a string of at least " <>
             "#{@min_secret_bytes} bytes"
+  end
+
+  defp sign_path!(path) when is_binary(path) do
+    trimmed = String.trim_trailing(path, "/")
+
+    if String.starts_with?(trimmed, "/") and not String.contains?(trimmed, ["?", "#", " "]) do
+      trimmed
+    else
+      raise ArgumentError,
+            "Countersign.Config: :sign_path must be an absolute path such as \"/sign\", " <>
+              "got #{inspect(path)}"
+    end
+  end
+
+  defp sign_path!(other) do
+    raise ArgumentError,
+          "Countersign.Config: :sign_path must be a string, got #{inspect(other)}"
   end
 
   defp disclosure!(nil), do: nil

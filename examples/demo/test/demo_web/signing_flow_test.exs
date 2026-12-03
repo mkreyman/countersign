@@ -43,6 +43,15 @@ defmodule DemoWeb.SigningFlowTest do
     conn = get(recycle(conn), ~p"/sign/#{token}/review")
     assert html_response(conn, 200) =~ "Rent is due on the 1st."
 
+    # The checkbox's hidden input posts "false" when the box is left unticked.
+    conn =
+      post(recycle(conn), ~p"/sign/#{token}/sign", %{
+        "signature" => %{"consent" => "false", "signer_name" => "Mary Smith"}
+      })
+
+    assert redirected_to(conn) == ~p"/sign/#{token}/review"
+    assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Tick the box"
+
     conn =
       post(recycle(conn), ~p"/sign/#{token}/sign", %{
         "signature" => %{"consent" => "true", "signer_name" => "Mary Smith"}

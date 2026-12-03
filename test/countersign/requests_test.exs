@@ -1,6 +1,8 @@
 defmodule Countersign.RequestsTest do
   use Countersign.DataCase, async: true
 
+  import Ecto.Query
+
   alias Countersign.Code
   alias Countersign.Request
   alias Countersign.Requests
@@ -190,6 +192,8 @@ defmodule Countersign.RequestsTest do
 
       assert %Request{status: :superseded} = Repo.get!(Request, request.id)
       assert TestHost.recorded(scope_id, :signatures) == []
+      assert {:supersede, _, _} = List.last(TestHost.recorded(scope_id, :audits))
+      assert [{:supersede, _}] = TestHost.recorded(scope_id, :notifications)
     end
 
     test "rolls back when the line is already signed", ctx do
@@ -203,6 +207,99 @@ defmodule Countersign.RequestsTest do
 
       assert %Request{status: :pending} = Repo.get!(Request, request.id)
     end
+  end
+
+  describe "a permanent delivery failure" do
+    setup %{config: config, ref: ref} do
+      {:ok, [request]} = Requests.send(config, ref, [@recipient])
+      %{request: request}
+    end
+
+    test "fails the link's request, audits and notifies it, and frees the role", ctx do
+      %{config: config, scope_id: scope_id, ref: ref, request: request} = ctx
+      TestHost.set_delivery_result(scope_id, {:error, {:permanent, :bounced}})
+
+      assert {:error, {:permanent, :bounced}} = Requests.deliver_link(config, request)
+
+      failed = Repo.get!(Request, request.id)
+      assert failed.status == :failed
+      assert failed.failed_reason == ":bounced"
+      assert is_nil(failed.last_token_ciphertext)
+      assert {:fail, _, %{}} = List.last(TestHost.recorded(scope_id, :audits))
+      assert [{:fail, _}] = TestHost.recorded(scope_id, :notifications)
+
+      TestHost.set_delivery_result(scope_id, :ok)
+      assert {:ok, [_new]} = Requests.send(config, ref, [@recipient])
+    end
+
+    test "of a code fails the request too", ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      TestHost.set_delivery_result(scope_id, {:error, {:permanent, :opted_out}})
+
+      assert {:error, {:permanent, :opted_out}} = Requests.request_code(config, request)
+      assert %Request{status: :failed} = Repo.get!(Request, request.id)
+    end
+
+    test "is reported once, and a retry changes nothing", ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      TestHost.set_delivery_result(scope_id, {:error, :retry})
+      assert {:error, :retry} = Requests.request_code(config, request)
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+
+      TestHost.set_delivery_result(scope_id, {:error, {:permanent, :bounced}})
+      assert {:error, {:permanent, :bounced}} = Requests.deliver_link(config, request)
+      assert {:error, :no_token} = Requests.deliver_link(config, Repo.get!(Request, request.id))
+      assert {:error, :unusable} = Requests.request_code(config, Repo.get!(Request, request.id))
+      assert [{:fail, _}] = TestHost.recorded(scope_id, :notifications)
+    end
+  end
+
+  describe "a verification" do
+    setup %{config: config, scope_id: scope_id, ref: ref} do
+      {:ok, [request]} = Requests.send(config, ref, [@recipient])
+      :ok = Requests.request_code(config, request)
+
+      {:ok, request} =
+        Requests.verify_code(config, request, TestHost.last_code(scope_id, request.id))
+
+      %{request: request}
+    end
+
+    test "older than verification_seconds/0 no longer lets the signer consent or sign", ctx do
+      %{config: config, request: request} = ctx
+      {:ok, consented} = Requests.consent(config, request, %{})
+
+      stale =
+        DateTime.add(DateTime.utc_now(), -(Requests.verification_seconds() + 60), :second)
+
+      Repo.update_all(from(r in Request, where: r.id == ^request.id), set: [verified_at: stale])
+
+      assert {:error, :not_verified} = Requests.consent(config, request, %{})
+
+      assert {:error, :not_verified} =
+               Requests.sign(config, consented, %{signer_name: "M", method: :typed})
+    end
+
+    test "consent re-reads the row, so a request superseded since it was loaded is refused",
+         ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      {:ok, consented} = Requests.consent(config, request, %{})
+      TestHost.put_subject(scope_id, "agreement", "a-1", hash: TestHost.hash("v2"))
+      {:error, :changed} = Requests.sign(config, consented, %{signer_name: "M", method: :typed})
+
+      assert {:error, :unusable} = Requests.consent(config, request, %{})
+      assert %Request{status: :superseded} = Repo.get!(Request, request.id)
+    end
+  end
+
+  test "link_url/2 follows the configured sign_path", %{config: config, ref: ref} do
+    {:ok, [request]} = Requests.send(config, ref, [@recipient])
+    custom = TestHost.config(sign_path: "/e-sign/")
+
+    assert {:ok, "https://sign.example.test/e-sign/" <> token} =
+             Requests.link_url(custom, request)
+
+    assert {:ok, _} = Requests.open(custom, token)
   end
 
   test "consent/3 refuses without a disclosure or before a verified code", ctx do

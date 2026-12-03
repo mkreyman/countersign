@@ -25,6 +25,15 @@ defmodule Countersign.ConfigTest do
     assert %Config{} = Config.new!(Map.new(valid()))
   end
 
+  test "defaults sign_path to /sign, trims a trailing slash and refuses a relative path" do
+    assert %Config{sign_path: "/sign"} = Config.new!(valid())
+    assert %Config{sign_path: "/e-sign"} = Config.new!(valid() ++ [sign_path: "/e-sign/"])
+
+    assert_raise ArgumentError, ~r/:sign_path must be an absolute path/, fn ->
+      Config.new!(valid() ++ [sign_path: "sign"])
+    end
+  end
+
   test "names a missing key" do
     assert_raise ArgumentError, ~r/missing \[:delivery\]/, fn ->
       valid() |> Keyword.delete(:delivery) |> Config.new!()

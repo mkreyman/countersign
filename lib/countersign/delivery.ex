@@ -5,8 +5,9 @@ defmodule Countersign.Delivery do
   each means).
 
   Each delivery answers `:ok`, `{:error, :retry}` for a transient failure the
-  caller may retry, or `{:error, {:permanent, reason}}`, which fails the
-  request and notifies the host.
+  caller may retry, or `{:error, {:permanent, reason}}`, which marks a
+  pending request `failed` (`failed_reason`) and audits and notifies `:fail`
+  (`Countersign.Requests.deliver_link/3`, `request_code/2`).
   """
 
   alias Countersign.Request
