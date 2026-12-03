@@ -1,0 +1,183 @@
+# Countersign
+
+**Self-hosted e-signatures for Phoenix: no DocuSign, no per-envelope fees.**
+
+Countersign sends a signing link to a person who is not signed in to your
+app, proves they control the address it went to with a one-time code,
+records their consent to sign electronically, and records their signature
+against the exact content they were sent. Your app keeps the documents, the
+data and the audit trail; Countersign keeps the workflow.
+
+It is a library, not a service: it runs inside your Phoenix app, on your
+Postgres, and talks to the outside world only through three behaviours you
+implement.
+
+> **Status: 0.1.0-dev.** The data model, the behaviours and the core path
+> (send, open, code, consent, sign) are in place. Resend, revoke, reminders,
+> expiry, the signing LiveView, the signing certificate and the PDF seal land
+> in the 0.x releases that follow; see [CHANGELOG.md](CHANGELOG.md).
+> Breaking changes are allowed in 0.x and are recorded there.
+
+## How it works
+
+1. Your app calls `Countersign.Requests.send/3` for a subject (a contract, a
+   consent form) and one or more signers. Countersign stores a request per
+   signer, with the subject's content hash, the address encrypted, and the
+   link token only as a hash.
+2. The signer opens `https://your.app/sign/<token>` and asks for a code,
+   which goes to the same address. Entering it proves control of that address.
+3. The signer reads the document, accepts the electronic-records disclosure,
+   and signs. Countersign re-checks the content hash under your lock and calls
+   your `record_signature/4` in the same transaction.
+
+## Installation
+
+Until the first Hex release, depend on a commit of this repository:
+
+```elixir
+def deps do
+  [
+    {:countersign, github: "mkreyman/countersign", ref: "<commit sha>"}
+  ]
+end
+```
+
+Then generate and run the migration that creates `signing_requests` and
+`signing_codes`:
+
+```sh
+mix countersign.gen.migration
+mix ecto.migrate
+```
+
+The generated migration calls `Countersign.Migrations.up(version: 1)` and
+`down(version: 1)`. Every statement in it is idempotent, so a migration that
+is retried after a dropped connection succeeds.
+
+Countersign needs PostgreSQL 15 or later (`NULLS NOT DISTINCT`).
+
+## The three behaviours
+
+| behaviour | what your module answers |
+|---|---|
+| `Countersign.Host` | Is signing on for this scope, how long links live, the name messages show, rate limiting, audit, notifications, HTML to PDF, the clock, and `lock_subject/4`, the per-subject lock every send and signature takes first. |
+| `Countersign.Signable` | Fetch the subject, its content hash, whether it still takes signatures, render it as a PDF, the label of a role, `record_signature/4` (write the signature into your own records) and `store_document/4`. |
+| `Countersign.Delivery` | Deliver a link or a code by the request's channel (`email` or `sms`), and whether the address is still reachable. |
+
+A *scope* is your tenant (an account, an organisation), or `nil` in a
+single-tenant app. Every request carries it as `scope_id`.
+
+## Configuration
+
+Countersign reads no application env, no OS env and no `:persistent_term`.
+You build a `Countersign.Config` in one function at your boundary and pass it
+to every call:
+
+```elixir
+defmodule MyApp.Signing do
+  def config do
+    Countersign.Config.new!(
+      repo: MyApp.Repo,
+      host: MyApp.Signing.Host,
+      signable: MyApp.Signing.Signable,
+      delivery: MyApp.Signing.Delivery,
+      base_url: MyAppWeb.Endpoint.url(),
+      secret_key_base: MyAppWeb.Endpoint.config(:secret_key_base),
+      disclosure: %{version: 1, text: "You agree to sign electronically. ..."}
+    )
+  end
+end
+```
+
+`Config.new!/1` raises when a key is missing or a module does not export
+every callback of its behaviour, so a wiring mistake fails at boot, not at
+the first signature.
+
+## A minimal host
+
+```elixir
+defmodule MyApp.Signing.Host do
+  @behaviour Countersign.Host
+
+  @impl true
+  def enabled?(_scope_id), do: true
+  @impl true
+  def link_days(_scope_id), do: 14
+  @impl true
+  def reminder_days(_scope_id), do: 3
+  @impl true
+  def codes_per_day(_scope_id), do: 200
+  @impl true
+  def display_name(_scope_id), do: "My App"
+  @impl true
+  def check_rate(key, scale_ms, limit), do: MyApp.RateLimit.hit(key, scale_ms, limit)
+  @impl true
+  def audit(event, request, meta), do: MyApp.Audit.log(event, request.id, meta)
+  @impl true
+  def notify(_event, _request), do: :ok
+  @impl true
+  def html_to_pdf(html), do: MyApp.Pdf.from_html(html)
+  @impl true
+  def now, do: DateTime.utc_now()
+
+  @impl true
+  def lock_subject(repo, _scope_id, type, id) do
+    repo.query!("SELECT pg_advisory_xact_lock(hashtext($1))", ["#{type}:#{id}"])
+    :ok
+  end
+end
+```
+
+`examples/demo/lib/demo/signing/` has a complete `Signable` and `Delivery`
+next to this host.
+
+## Quick start: the demo app
+
+`examples/demo` is a small Phoenix app that signs one kind of thing, an
+agreement, end to end, with email delivered to Swoosh's local mailbox.
+
+```sh
+cd examples/demo
+mix setup          # deps, database, migrations, one sample agreement
+mix phx.server
+```
+
+1. Open http://localhost:4000, pick the sample agreement, and send it to any
+   name and email address.
+2. Open http://localhost:4000/dev/mailbox and follow the link in the email.
+3. Press "Send me a code", read the code from the mailbox, and enter it.
+4. Tick "I agree to sign electronically", type your name, and sign.
+
+The demo needs a local PostgreSQL with a `postgres` user whose password is
+`postgres` (see `examples/demo/config/dev.exs`).
+
+## Legal basis
+
+Countersign implements the mechanics the US ESIGN Act and UETA describe for
+electronic signatures: consent to electronic records with a disclosure the
+signer accepts, attribution of the signature to a person who proved control
+of an address, intent shown by an explicit act, and a record bound to the
+exact content signed. **It is not legal advice.** Whether an electronic
+signature is valid for a given document, in a given jurisdiction, is a
+question for your counsel.
+
+## Sealed PDFs
+
+Signed documents will be sealed with two signatures: Ed25519 and the
+post-quantum, hash-based SLH-DSA. PDF readers do not verify SLH-DSA seals
+yet, so a seal is verified with `Countersign.Seal.verify/1`, which arrives
+with the seal in a later 0.x release. The seal needs an OTP linked to
+OpenSSL 3.5 or later; CI checks it on every run.
+
+## Security
+
+Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
