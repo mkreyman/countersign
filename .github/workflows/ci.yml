@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Every job runs in one image: the Elixir and OTP versions the first host
+# (HomeCareBilling) runs, on Debian trixie, whose OpenSSL is 3.5. The SLH-DSA
+# seal needs an OTP linked to OpenSSL 3.5 or later; the lint job's "OpenSSL"
+# step prints crypto:info_lib() and fails on anything older.
+jobs:
+  lint:
+    name: Format, compile, credo
+    runs-on: ubuntu-24.04
+    container: hexpm/elixir:1.20.5-erlang-28.5.0.9-debian-trixie-20261123-slim
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools
+        run: apt-get update && apt-get install -y --no-install-recommends build-essential git
+      - name: OpenSSL
+        run: |
+          erl -noshell -eval '
+            [{_, _, Lib}] = crypto:info_lib(),
+            io:format("crypto:info_lib() = ~s~n", [Lib]),
+            {match, [Maj, Min]} = re:run(Lib, "OpenSSL (\\d+)\\.(\\d+)", [{capture, all_but_first, list}]),
+            case {list_to_integer(Maj), list_to_integer(Min)} >= {3, 5} of
+              true -> halt(0);
+              false -> io:format("OpenSSL 3.5 or later is required~n"), halt(1)
+            end.'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: lint-${{ hashFiles('mix.lock') }}
+      - run: mix local.hex --force && mix local.rebar --force
+      - run: mix deps.get
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
+      - run: mix credo --strict
+
+  dialyzer:
+    name: Dialyzer
+    runs-on: ubuntu-24.04
+    container: hexpm/elixir:1.20.5-erlang-28.5.0.9-debian-trixie-20261123-slim
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools
+        run: apt-get update && apt-get install -y --no-install-recommends build-essential git
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+            priv/plts
+          key: dialyzer-${{ hashFiles('mix.lock') }}
+      - run: mix local.hex --force && mix local.rebar --force
+      - run: mix deps.get
+      - run: mix dialyzer --format github
+
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    container: hexpm/elixir:1.20.5-erlang-28.5.0.9-debian-trixie-20261123-slim
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MIX_ENV: test
+      DATABASE_URL: ecto://postgres:postgres@postgres/countersign_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools
+        run: apt-get update && apt-get install -y --no-install-recommends build-essential git
+      - name: OpenSSL
+        run: erl -noshell -eval 'io:format("crypto:info_lib() = ~p~n", [crypto:info_lib()]), halt().'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: test-${{ hashFiles('mix.lock') }}
+      - run: mix local.hex --force && mix local.rebar --force
+      - run: mix deps.get
+      - run: mix test --warnings-as-errors
+
+  demo:
+    name: Demo app signs end to end
+    runs-on: ubuntu-24.04
+    container: hexpm/elixir:1.20.5-erlang-28.5.0.9-debian-trixie-20261123-slim
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MIX_ENV: test
+      DB_HOST: postgres
+    defaults:
+      run:
+        working-directory: examples/demo
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools
+        run: apt-get update && apt-get install -y --no-install-recommends build-essential git
+      - uses: actions/cache@v4
+        with:
+          path: |
+            examples/demo/deps
+            examples/demo/_build
+          key: demo-${{ hashFiles('mix.lock', 'examples/demo/mix.lock') }}
+      - run: mix local.hex --force && mix local.rebar --force
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - run: mix test --warnings-as-errors
