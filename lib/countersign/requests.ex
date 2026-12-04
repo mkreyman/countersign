@@ -649,32 +649,47 @@ defmodule Countersign.Requests do
 
   # -- delivery ---------------------------------------------------------------
 
-  # A permanent failure ends the request: only a pending row moves, so a
-  # request signed or failed meanwhile is left as it is and not reported twice.
-  defp after_delivery({:error, {:permanent, reason}} = error, config, %Request{id: id}) do
-    now = config.host.now()
-
-    case config.repo.update_all(
-           from(r in Request, where: r.id == ^id and r.status == ^:pending, select: r),
-           set: [
-             status: :failed,
-             failed_reason: inspect(reason),
-             last_token_ciphertext: nil,
-             updated_at: now
-           ]
-         ) do
-      {1, [failed]} ->
-        :ok = config.host.audit(:fail, failed, %{})
-        :ok = config.host.notify(:fail, failed)
-
-      {0, _} ->
-        :ok
-    end
-
+  defp after_delivery({:error, {:permanent, reason}} = error, config, request) do
+    :ok = fail(config, request, reason)
     error
   end
 
   defp after_delivery(result, _config, _request), do: result
+
+  @doc """
+  Ends a still-pending request as `failed` with `reason` (written to
+  `failed_reason`), clears its token, and reports `:fail` to
+  `c:Countersign.Host.audit/3` and `c:Countersign.Host.notify/2`. A request
+  that is no longer pending is left as it is and not reported twice. A
+  permanent delivery failure calls it, and so does a delivery job out of
+  attempts (`Countersign.Workers.Delivery`).
+  """
+  @spec fail(Config.t(), Request.t(), term()) :: :ok
+  def fail(%Config{} = config, %Request{id: id}, reason) do
+    now = config.host.now()
+
+    transaction(config, fn ->
+      case config.repo.update_all(
+             from(r in Request, where: r.id == ^id and r.status == ^:pending, select: r),
+             set: [
+               status: :failed,
+               failed_reason: inspect(reason),
+               last_token_ciphertext: nil,
+               updated_at: now
+             ]
+           ) do
+        {1, [failed]} ->
+          :ok = config.host.audit(:fail, failed, %{})
+          :ok = config.host.notify(:fail, failed)
+          {:ok, :failed}
+
+        {0, _} ->
+          {:ok, :unchanged}
+      end
+    end)
+
+    :ok
+  end
 
   # -- send -------------------------------------------------------------------
 

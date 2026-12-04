@@ -37,8 +37,8 @@ defmodule Countersign.Host do
   @doc "How many days a signing link stays valid after it is sent."
   @callback link_days(scope_id()) :: pos_integer()
 
-  @doc "How many days after the last send a pending request gets one reminder."
-  @callback reminder_days(scope_id()) :: pos_integer()
+  @doc "How many days after the last send a pending request gets one reminder; `0` sends none."
+  @callback reminder_days(scope_id()) :: non_neg_integer()
 
   @doc "How many signing codes the scope may send per day, across all its requests."
   @callback codes_per_day(scope_id()) :: pos_integer()

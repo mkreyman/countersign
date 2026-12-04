@@ -132,6 +132,35 @@ end
 `examples/demo/lib/demo/signing/` has a complete `Signable` and `Delivery`
 next to this host.
 
+## Delivery and the daily sweep
+
+Two Oban workers carry the links and run the daily sweep. Each is a `use`
+in a module of yours that names your config:
+
+```elixir
+defmodule MyApp.Signing.DeliveryWorker do
+  use Countersign.Workers.Delivery, queue: :notifications, max_attempts: 5
+
+  @impl true
+  def config, do: MyApp.Signing.config()
+end
+
+defmodule MyApp.Signing.DailyWorker do
+  use Countersign.Workers.Daily, delivery: MyApp.Signing.DeliveryWorker
+
+  @impl true
+  def config, do: MyApp.Signing.config()
+end
+```
+
+Insert `MyApp.Signing.DeliveryWorker.job(request)` for each request a send
+or a resend answers (the `:after_insert` and `:after_resend` hooks run in
+the same transaction), and schedule the daily worker with Oban's cron
+plugin. Its job args carry no token and no address. While `enabled?/1`
+answers false for a scope, a delivery snoozes and no reminder goes out, but
+links still expire on their date. A link that cannot be delivered after
+the last attempt fails the request.
+
 ## Quick start: the demo app
 
 `examples/demo` is a small Phoenix app that signs one kind of thing, an

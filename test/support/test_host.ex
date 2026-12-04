@@ -72,6 +72,9 @@ defmodule Countersign.TestHost do
     update(scope_id, &%{&1 | signatures: [signature | &1.signatures]})
   end
 
+  @doc "The reminder days the scope answers (default 3)."
+  def set_reminder_days(scope_id, days), do: update(scope_id, &%{&1 | reminder_days: days})
+
   @doc "Turns signing on or off for the scope."
   def set_enabled(scope_id, enabled?), do: update(scope_id, &%{&1 | enabled: enabled?})
 
@@ -107,7 +110,7 @@ defmodule Countersign.TestHost do
   def link_days(_scope_id), do: 14
 
   @impl Countersign.Host
-  def reminder_days(_scope_id), do: 3
+  def reminder_days(scope_id), do: Agent.get(agent(scope_id), & &1.reminder_days)
 
   @impl Countersign.Host
   def codes_per_day(_scope_id), do: 200
@@ -213,6 +216,7 @@ defmodule Countersign.TestHost do
   defp initial_state do
     %{
       enabled: true,
+      reminder_days: 3,
       delivery_result: :ok,
       subjects: %{},
       signatures: [],
