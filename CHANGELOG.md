@@ -77,7 +77,9 @@ allowed in 0.x and are marked **Breaking**.
   enqueues in the sign transaction when the config names a
   `:certificate_worker`; it renders through `Host.html_to_pdf/1`, stores
   through `Signable.store_document/4` with the request row locked, and pins
-  `certificate_ref` once.
+  `certificate_ref` once. Its text wraps between words (`overflow-wrap:
+  anywhere`, with `word-wrap: break-word` for older PDF engines); only ids
+  and hashes in `code` break at any character.
 - `Countersign.Migrations` version 2: `signing_requests.resent_times`,
   `verified_times` (every resend and every code verification) and
   `sign_method` (`:drawn` or `:typed`). A host that ran version 1 adds a
