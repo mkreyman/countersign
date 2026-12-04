@@ -96,7 +96,7 @@ defmodule Countersign.Workers.Certificate do
 
   defp render_and_store(config, request, opts) do
     with {:ok, subject} <- fetch(config, request),
-         {:ok, pdf} <- Certificate.render(config, request, opts) do
+         {:ok, pdf} <- Certificate.render(config, request, subject, opts) do
       store(config, request.id, subject, pdf)
     end
     |> answer()

@@ -64,10 +64,14 @@ defmodule Countersign.Certificate.HTML do
           <h2>Evidence</h2>
           <table>
             <tr><th>Link sent</th><td>{time(@facts.sent_at, @time_zone)}</td></tr>
-            <tr :if={@facts.resent_times != []}>
+            <tr :if={@facts.resent_times != [] or @facts.unrecorded_resends > 0}>
               <th>Sent again</th>
               <td>
                 <ul>
+                  <li :if={@facts.unrecorded_resends > 0}>
+                    {@facts.unrecorded_resends} time(s) before times were recorded
+                    (last send: {time(@facts.last_sent_at, @time_zone)})
+                  </li>
                   <li :for={at <- @facts.resent_times}>{time(at, @time_zone)}</li>
                 </ul>
               </td>
@@ -75,17 +79,19 @@ defmodule Countersign.Certificate.HTML do
             <tr>
               <th>Code verified</th>
               <td>
-                <ul>
+                <ul :if={@facts.verified_times != []}>
                   <li :for={at <- @facts.verified_times}>{time(at, @time_zone)}</li>
                 </ul>
+                <span :if={@facts.verified_times == []}>not recorded</span>
               </td>
             </tr>
             <tr>
               <th>Agreed to sign electronically</th>
-              <td>
+              <td :if={@facts.consent_version}>
                 Disclosure version {@facts.consent_version},
                 SHA-256 <code>{@facts.consent_sha256}</code>
               </td>
+              <td :if={is_nil(@facts.consent_version)}>not recorded</td>
             </tr>
             <tr><th>Signed</th><td>{time(@facts.signed_at, @time_zone)}</td></tr>
             <tr><th>Method</th><td>{method(@facts.sign_method)}</td></tr>

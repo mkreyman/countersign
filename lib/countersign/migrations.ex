@@ -212,6 +212,14 @@ defmodule Countersign.Migrations do
 
       add_if_not_exists :sign_method, :string
     end
+
+    # A row verified under version 1 keeps that verification on its
+    # certificate. Only an empty list is filled, so a rerun changes nothing.
+    execute("""
+    UPDATE #{quote_name(prefix)}.signing_requests
+       SET verified_times = ARRAY[verified_at]
+     WHERE verified_at IS NOT NULL AND cardinality(verified_times) = 0
+    """)
   end
 
   # `ALTER TABLE IF EXISTS`: a second `down/1` to version 1 meets the table

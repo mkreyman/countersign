@@ -157,6 +157,55 @@ defmodule Countersign.Workers.CertificateTest do
     refute html =~ ~r/https?:/
   end
 
+  test "a verification racing the signature records nothing on the signed row", ctx do
+    {:ok, [request]} = Requests.send(ctx.config, ctx.ref, [@recipient])
+    :ok = Requests.request_code(ctx.config, request)
+    code = TestHost.last_code(ctx.scope_id, request.id)
+    {:ok, verified} = Requests.verify_code(ctx.config, request, code)
+    {:ok, consented} = Requests.consent(ctx.config, verified, %{ip_address: "203.0.113.9"})
+
+    # Another tab asks for a code on the still-pending struct, then this one signs.
+    :ok = Requests.request_code(ctx.config, consented)
+    late_code = TestHost.last_code(ctx.scope_id, request.id)
+
+    {:ok, signed} =
+      Requests.sign(ctx.config, consented, %{
+        token: token(ctx.config, consented),
+        signer_name: "Mary Smith",
+        method: :typed,
+        ip_address: "203.0.113.9",
+        user_agent: "TestBrowser/1"
+      })
+
+    assert {:ok, %Request{status: :signed}} =
+             Requests.verify_code(ctx.config, consented, late_code)
+
+    row = Repo.get!(Request, request.id)
+    assert row.verified_times == signed.verified_times
+    assert row.verified_at == signed.verified_at
+  end
+
+  test "consent off, and resends from before version 2, are said as such", ctx do
+    request = signed(ctx)
+    subject = TestHost.put_subject(ctx.scope_id, "agreement", "a-1")
+
+    request = %{
+      request
+      | consent_version: nil,
+        consent_sha256: nil,
+        resent_times: [],
+        send_count: 3,
+        verified_times: []
+    }
+
+    html = ctx.config |> Certificate.html(request, subject) |> IO.iodata_to_binary()
+
+    refute html =~ "Disclosure version"
+    assert html =~ "2 time(s) before times were recorded"
+    assert html =~ Calendar.strftime(request.last_sent_at, "%Y-%m-%d %H:%M:%S UTC")
+    assert length(Regex.scan(~r/not recorded/, html)) >= 2
+  end
+
   test "a time zone shows each time locally as well as in UTC", ctx do
     request = signed(ctx)
     subject = TestHost.put_subject(ctx.scope_id, "agreement", "a-1")

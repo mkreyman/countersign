@@ -624,16 +624,18 @@ defmodule Countersign.Requests do
   defp stamp_verified(_config, %Request{status: :signed} = request, _now), do: request
 
   # The row is not locked here, so the time is appended in the database: two
-  # verifications at once both land in `verified_times`.
+  # verifications at once both land in `verified_times`. A row signed since
+  # this one was read is left alone, as a signed one is above: its evidence
+  # never gains a verification after the signature.
   defp stamp_verified(config, request, now) do
-    {1, [stamped]} =
-      config.repo.update_all(
-        from(r in Request, where: r.id == ^request.id, select: r),
-        set: [verified_at: now, updated_at: now],
-        push: [verified_times: now]
-      )
-
-    stamped
+    case config.repo.update_all(
+           from(r in Request, where: r.id == ^request.id and r.status != :signed, select: r),
+           set: [verified_at: now, updated_at: now],
+           push: [verified_times: now]
+         ) do
+      {1, [stamped]} -> stamped
+      {0, _} -> config.repo.get!(Request, request.id)
+    end
   end
 
   @doc """

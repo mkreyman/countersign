@@ -42,6 +42,8 @@ defmodule Countersign.Certificate do
           to_hint: String.t(),
           sent_at: DateTime.t(),
           resent_times: [DateTime.t()],
+          unrecorded_resends: non_neg_integer(),
+          last_sent_at: DateTime.t() | nil,
           verified_times: [DateTime.t()],
           consent_version: pos_integer() | nil,
           consent_sha256: String.t() | nil,
@@ -67,6 +69,9 @@ defmodule Countersign.Certificate do
       to_hint: request.to_hint,
       sent_at: request.inserted_at,
       resent_times: request.resent_times,
+      # Resends from before migration version 2 kept no time of their own.
+      unrecorded_resends: max(request.send_count - 1 - length(request.resent_times), 0),
+      last_sent_at: request.last_sent_at,
       verified_times: request.verified_times,
       consent_version: request.consent_version,
       consent_sha256: request.consent_sha256,
@@ -97,7 +102,13 @@ defmodule Countersign.Certificate do
   def render(%Config{} = config, %Request{status: :signed} = request, opts \\ []) do
     with {:ok, subject} <-
            config.signable.fetch(request.scope_id, request.subject_type, request.subject_id) do
-      config.host.html_to_pdf(html(config, request, subject, opts))
+      render(config, request, subject, opts)
     end
   end
+
+  @doc "As `render/3`, for a `subject` the caller has already fetched."
+  @spec render(Config.t(), Request.t(), Countersign.Signable.subject(), keyword()) ::
+          {:ok, binary()} | {:error, term()}
+  def render(%Config{} = config, %Request{status: :signed} = request, subject, opts),
+    do: config.host.html_to_pdf(html(config, request, subject, opts))
 end

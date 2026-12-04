@@ -90,6 +90,36 @@ defmodule Countersign.MigrationsTest do
     cleanup()
   end
 
+  test "version 2 keeps a version 1 row's verification, and a rerun changes nothing",
+       %{repo: repo} do
+    assert :ok = Ecto.Migrator.up(Repo, @version - 1, V1Migration, log: false, dynamic_repo: repo)
+
+    Repo.query!("""
+    INSERT INTO #{@prefix}.signing_requests
+      (id, subject_type, subject_id, role, signer_name, delivery_channel, to_address,
+       to_digest, to_hint, token_hash, content_sha256, expires_at, verified_at,
+       send_count, inserted_at, updated_at)
+    VALUES
+      (gen_random_uuid(), 'agreement', 'a-1', 'client', 'Mary', 'email', 'x', 'x', 'm***',
+       'x', 'abc', now(), '2026-12-01 10:00:00', 2, now(), now()),
+      (gen_random_uuid(), 'agreement', 'a-2', 'client', 'Ann', 'email', 'x', 'x', 'a***',
+       'y', 'abc', now(), NULL, 1, now(), now())
+    """)
+
+    assert :ok = migrate(repo, :up, V2Migration)
+    assert :ok = migrate(repo, :up, V2Migration)
+
+    assert %{rows: rows} =
+             Repo.query!(
+               "SELECT subject_id, verified_times, resent_times FROM #{@prefix}.signing_requests ORDER BY subject_id"
+             )
+
+    assert [["a-1", [verified], []], ["a-2", [], []]] = rows
+    assert NaiveDateTime.compare(verified, ~N[2026-12-01 10:00:00]) == :eq
+  after
+    cleanup()
+  end
+
   test "rejects a version it does not know and a prefix that is not an identifier" do
     assert_raise ArgumentError, ~r/:version must be an integer from 1 to 2/, fn ->
       Countersign.Migrations.up(version: 3)
