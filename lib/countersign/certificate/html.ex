@@ -25,9 +25,9 @@ defmodule Countersign.Certificate.HTML do
           h2 { font-size: 12pt; margin: 18pt 0 6pt; border-bottom: 1px solid #d1d5db; padding-bottom: 3pt; }
           table { width: 100%; border-collapse: collapse; }
           th { text-align: left; width: 34%; font-weight: 600; vertical-align: top; padding: 3pt 8pt 3pt 0; }
-          td { vertical-align: top; padding: 3pt 0; word-break: break-all; }
+          td { vertical-align: top; padding: 3pt 0; overflow-wrap: anywhere; }
           ul { margin: 0; padding-left: 14pt; }
-          code { font-family: "Courier New", monospace; font-size: 9.5pt; }
+          code { font-family: "Courier New", monospace; font-size: 9.5pt; word-break: break-all; }
         </style>
       </head>
       <body>

@@ -218,4 +218,16 @@ defmodule Countersign.Workers.CertificateTest do
     assert html =~ Calendar.strftime(request.signed_at, "%B %-d, %Y")
     assert html =~ "UTC (" <> Calendar.strftime(request.signed_at, "%Y-%m-%d %H:%M:%S UTC")
   end
+
+  test "prose wraps between words; only ids and hashes break anywhere", ctx do
+    request = signed(ctx)
+    subject = TestHost.put_subject(ctx.scope_id, "agreement", "a-1")
+    html = ctx.config |> Certificate.html(request, subject) |> IO.iodata_to_binary()
+
+    [td] = Regex.run(~r/td \{[^}]*\}/, html)
+    [code] = Regex.run(~r/code \{[^}]*\}/, html)
+    refute td =~ "break-all"
+    assert td =~ "overflow-wrap: anywhere"
+    assert code =~ "word-break: break-all"
+  end
 end
