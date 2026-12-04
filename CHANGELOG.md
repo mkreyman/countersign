@@ -58,7 +58,8 @@ allowed in 0.x and are marked **Breaking**.
   (consent to the disclosure, the document, a drawn or typed signature,
   decline, sign on paper instead, the signed page with its copy), and
   `Countersign.Web.DocumentController`'s `<sign_path>/:token/document` and
-  `<sign_path>/:token/copy` PDFs, all behind `Countersign.Web.Admit`, a
+  `<sign_path>/:token/copy` PDFs (each render a `:view` audit naming its
+  purpose), all behind `Countersign.Web.Admit`, a
   gate on the session's verified code (30 minutes), the scope's switch and
   the request's state. `countersign_routes/2` mounts them, the LiveView in
   `live_session :countersign`.

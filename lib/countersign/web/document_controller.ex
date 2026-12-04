@@ -12,7 +12,8 @@ defmodule Countersign.Web.DocumentController do
       subject rendered now, for `:copy`, as an attachment.
 
   Every answer carries `Cache-Control: no-store`, and nothing is cached on
-  either side: each request renders. A renderer that is saturated
+  either side: each request renders, and each render is reported to the
+  host as a `:view` audit with `%{purpose: :review | :copy}`. A renderer that is saturated
   (`{:error, :busy}`) answers 503 with "try again". The document's
   `frame-ancestors 'self'` lets the signing page frame it under a host CSP
   that forbids framing elsewhere.
@@ -33,7 +34,8 @@ defmodule Countersign.Web.DocumentController do
     %{countersign_config: config, signing_request: request} = conn.assigns
 
     with {:ok, subject} <- Requests.review(config, request),
-         {:ok, pdf} <- config.signable.render_pdf(subject, :review) do
+         {:ok, pdf} <- config.signable.render_pdf(subject, :review),
+         :ok <- config.host.audit(:view, request, %{purpose: :review}) do
       send_pdf(conn, pdf, disposition(params), "document.pdf")
     else
       error -> refuse(conn, error)
@@ -45,7 +47,8 @@ defmodule Countersign.Web.DocumentController do
     %{countersign_config: config, signing_request: request} = conn.assigns
 
     with {:ok, subject} <- Requests.copy_subject(config, request),
-         {:ok, pdf} <- config.signable.render_pdf(subject, :copy) do
+         {:ok, pdf} <- config.signable.render_pdf(subject, :copy),
+         :ok <- config.host.audit(:view, request, %{purpose: :copy}) do
       send_pdf(conn, pdf, "attachment", "signed-document.pdf")
     else
       error -> refuse(conn, error)

@@ -57,6 +57,11 @@ defmodule Countersign.Web.DocumentControllerTest do
       assert get_resp_header(conn, "cache-control") == ["no-store"]
       assert get_resp_header(conn, "content-disposition") == [~s(inline; filename="document.pdf")]
       assert get_resp_header(conn, "content-security-policy") == ["frame-ancestors 'self'"]
+
+      assert {:view, id, %{purpose: :review}} =
+               List.last(TestHost.recorded(ctx.scope_id, :audits))
+
+      assert id == ctx.request.id
     end
 
     test "downloads it as an attachment", ctx do
@@ -93,6 +98,9 @@ defmodule Countersign.Web.DocumentControllerTest do
 
       assert conn.status == 200
       assert conn.resp_body == "%PDF-1.7 copy agreement a-1"
+
+      assert {:view, _request, %{purpose: :copy}} =
+               List.last(TestHost.recorded(ctx.scope_id, :audits))
 
       assert get_resp_header(conn, "content-disposition") ==
                [~s(attachment; filename="signed-document.pdf")]
