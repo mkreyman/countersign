@@ -9,6 +9,7 @@ defmodule Countersign.Web.SigningLiveTest do
   alias Countersign.Request
   alias Countersign.Requests
   alias Countersign.Test.SigningConfig
+  alias Countersign.Web.SigningLive
 
   @endpoint Countersign.Test.Endpoint
 
@@ -82,6 +83,22 @@ defmodule Countersign.Web.SigningLiveTest do
       sign_typed(view)
 
       assert reload(ctx.request).sign_ip == "198.51.100.7"
+    end
+
+    test "is the session's only when the config names its key" do
+      peer = %{address: {192, 0, 2, 1}, port: 443}
+      session = %{"client_ip" => "198.51.100.7"}
+      keyed = SigningConfig.config()
+      bare = %{keyed | client_ip_session_key: nil}
+
+      assert SigningLive.signer_ip(keyed, session, peer) == "198.51.100.7"
+
+      assert SigningLive.signer_ip(keyed, %{"client_ip" => ""}, peer) ==
+               "192.0.2.1"
+
+      assert SigningLive.signer_ip(keyed, %{}, peer) == "192.0.2.1"
+      assert SigningLive.signer_ip(bare, session, peer) == "192.0.2.1"
+      assert SigningLive.signer_ip(bare, session, nil) == nil
     end
 
     test "is the socket's peer when the session holds none", ctx do
