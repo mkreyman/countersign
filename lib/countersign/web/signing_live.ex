@@ -140,6 +140,17 @@ defmodule Countersign.Web.SigningLive do
   def handle_event("signature_captured", _params, socket),
     do: {:noreply, assign(socket, image: nil)}
 
+  # A pad that refuses its own drawing (empty, too large) says why.
+  def handle_event("signature_error", params, socket) do
+    message =
+      case params do
+        %{"error" => error} when is_binary(error) and error != "" -> String.slice(error, 0, 200)
+        _other -> "That drawing couldn't be used. Draw it again."
+      end
+
+    {:noreply, assign(socket, image: nil, error: message)}
+  end
+
   def handle_event("sign", params, socket) do
     fields = Map.get(params, "signature", %{})
     name = fields |> Map.get("name", "") |> to_string() |> String.trim()
@@ -213,7 +224,12 @@ defmodule Countersign.Web.SigningLive do
   defp decline(socket, kind, meta) do
     %{countersign_config: config, signing_request: request} = socket.assigns
 
-    case Requests.decline(config, request, kind, Map.merge(socket.assigns.meta, meta)) do
+    meta =
+      socket.assigns.meta
+      |> Map.merge(meta)
+      |> Map.put(:token, socket.assigns.signing_token)
+
+    case Requests.decline(config, request, kind, meta) do
       {:ok, declined} ->
         {:noreply, assign(socket, step: :declined, signing_request: declined, error: nil)}
 
@@ -228,8 +244,14 @@ defmodule Countersign.Web.SigningLive do
     end
   end
 
-  # A PNG data URL, decoded, at most @image_max_bytes.
-  defp decode_image("data:image/png;base64," <> encoded) do
+  # A PNG, as a data URL or bare base64 (what a pad hook may push), decoded,
+  # at most @image_max_bytes. Any other data URL is refused.
+  defp decode_image("data:image/png;base64," <> encoded), do: decode_png(encoded)
+  defp decode_image("data:" <> _other), do: :error
+  defp decode_image(encoded) when is_binary(encoded), do: decode_png(encoded)
+  defp decode_image(_data), do: :error
+
+  defp decode_png(encoded) do
     with {:ok, <<0x89, "PNG", _rest::binary>> = image} <- Base.decode64(encoded),
          true <- byte_size(image) <= @image_max_bytes do
       {:ok, image}
@@ -237,8 +259,6 @@ defmodule Countersign.Web.SigningLive do
       _ -> :error
     end
   end
-
-  defp decode_image(_data), do: :error
 
   defp role_label(%{assigns: %{subject: nil, signing_request: request}}), do: request.role
 
@@ -408,7 +428,7 @@ defmodule Countersign.Web.SigningLive do
     <section id="signing-done" class="countersign-page">
       <h1 class="countersign-title">Signed. {@sender} has been told.</h1>
       <p class="countersign-text">
-        You can download a copy of the signed document from this link for 30 days.
+        You can download a copy of the signed document from this link for {Countersign.Request.copy_days()} days.
       </p>
       <a id="signing-copy" class="countersign-button" href={@copy_path} download>
         Download your copy (PDF)

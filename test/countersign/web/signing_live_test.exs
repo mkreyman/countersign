@@ -262,6 +262,50 @@ defmodule Countersign.Web.SigningLiveTest do
       assert has_element?(ctx.view, "#signing-dead")
       assert %Request{status: :pending} = reload(ctx.request)
     end
+
+    test "a link a resend replaced declines nothing", ctx do
+      {_token, hash} = Countersign.Token.generate()
+      Repo.update_all(where(Request, id: ^ctx.request.id), set: [token_hash: hash])
+
+      ctx.view |> element("#signing-paper") |> render_click()
+
+      assert has_element?(ctx.view, "#signing-dead")
+      assert %Request{status: :pending} = reload(ctx.request)
+      assert TestHost.recorded(ctx.scope_id, :notifications) == []
+    end
+
+    test "while the scope is switched off a decline ends nothing", ctx do
+      TestHost.set_enabled(ctx.scope_id, false)
+      ctx.view |> element("#signing-decline") |> render_click()
+
+      ctx.view
+      |> form("#signing-decline-form", decline: %{reason: "No."})
+      |> render_submit()
+
+      assert has_element?(ctx.view, "#signing-dead")
+      assert %Request{status: :pending} = reload(ctx.request)
+    end
+
+    test "a drawing pushed as bare base64 is taken, and a pad's own refusal is shown", ctx do
+      ctx.view
+      |> element("#signing-pad")
+      |> render_hook("signature_error", %{"error" => "Signature is too complex."})
+
+      assert has_element?(ctx.view, "#signing-error", "Signature is too complex.")
+
+      ctx.view
+      |> element("#signing-pad")
+      |> render_hook("signature_captured", %{"image_data" => Base.encode64(@png)})
+
+      ctx.view
+      |> form("#signing-form", signature: %{name: "Mary Smith"})
+      |> render_submit()
+
+      assert has_element?(ctx.view, "#signing-done", "#{Request.copy_days()} days")
+
+      assert [%{input: %{method: :drawn, image: @png}}] =
+               TestHost.recorded(ctx.scope_id, :signatures)
+    end
   end
 
   describe "declining" do

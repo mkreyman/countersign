@@ -730,8 +730,12 @@ defmodule Countersign.Requests do
   Ends the request without a signature: `kind` `:declined` (the signer
   refuses) or `:paper_requested` (the signer wants to sign on paper).
 
-  In one transaction the request row is locked `FOR UPDATE` and re-checked
-  (live, its code verified within `verification_seconds/0`), then marked
+  `meta[:token]` is the token in the URL the page was opened on. The same
+  checks as `sign/3` hold: in one transaction the request row is locked
+  `FOR UPDATE` and re-checked (live, its code verified within
+  `verification_seconds/0`), the token must hash to its `token_hash` (else
+  `{:error, :unusable}`), and the scope must be switched on (else
+  `{:error, :disabled}`, the request stays pending). The row is then marked
   `declined` with `declined_at`, `decline_kind` and the optional
   `meta[:reason]` (at most #{@decline_reason_max} characters, else
   `{:error, :reason_too_long}`), and its token is dropped. Audits and
@@ -739,14 +743,16 @@ defmodule Countersign.Requests do
   """
   @spec decline(Config.t(), Request.t(), :declined | :paper_requested, map()) ::
           {:ok, Request.t()} | {:error, term()}
-  def decline(%Config{} = config, %Request{id: id}, kind, meta \\ %{})
-      when kind in [:declined, :paper_requested] and is_map(meta) do
+  def decline(%Config{} = config, %Request{id: id}, kind, %{token: token} = meta)
+      when kind in [:declined, :paper_requested] and is_binary(token) do
     reason = meta |> Map.get(:reason) |> blank_to_nil()
     audit_meta = Map.take(meta, [:ip_address, :user_agent])
 
     with :ok <- reason_fits(reason),
          {:ok, declined} <-
-           transaction(config, fn -> decline_locked(config, id, kind, reason, audit_meta) end) do
+           transaction(config, fn ->
+             decline_locked(config, id, token, kind, reason, audit_meta)
+           end) do
       :ok = config.host.notify(:decline, declined)
       {:ok, declined}
     end
@@ -758,8 +764,10 @@ defmodule Countersign.Requests do
     if String.length(reason) > @decline_reason_max, do: {:error, :reason_too_long}, else: :ok
   end
 
-  defp decline_locked(config, id, kind, reason, audit_meta) do
-    with {:ok, locked} <- lock_request(config, id, :decline) do
+  defp decline_locked(config, id, token, kind, reason, audit_meta) do
+    with {:ok, locked} <- lock_request(config, id, :decline),
+         :ok <- same_token(locked, token),
+         :ok <- enabled(config, locked) do
       declined =
         locked
         |> change(

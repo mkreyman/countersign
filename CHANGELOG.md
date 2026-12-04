@@ -66,7 +66,8 @@ allowed in 0.x and are marked **Breaking**.
   config's `:signature_pad` (`{module, function}`), the function component
   a host renders to capture a drawn signature.
 - `Requests.decline/4` (`:declined` or `:paper_requested`, a reason of at
-  most 1000 characters), `Requests.review/2` (the subject, checked against
+  most 1000 characters; like `sign/3` it needs the URL's `:token` and a
+  switched-on scope), `Requests.review/2` (the subject, checked against
   the request, or the request superseded) and `Requests.copy_subject/2`.
 - The demo app in `examples/demo`.
 

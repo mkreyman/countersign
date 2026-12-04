@@ -368,6 +368,7 @@ defmodule Countersign.RequestsTest do
 
       assert {:ok, declined} =
                Requests.decline(config, request, :declined, %{
+                 token: token(config, request),
                  reason: "  Not my plan.  ",
                  ip_address: "203.0.113.9"
                })
@@ -385,7 +386,12 @@ defmodule Countersign.RequestsTest do
     end
 
     test "a paper request keeps no reason", %{config: config, request: request} do
-      assert {:ok, declined} = Requests.decline(config, request, :paper_requested, %{reason: " "})
+      assert {:ok, declined} =
+               Requests.decline(config, request, :paper_requested, %{
+                 token: token(config, request),
+                 reason: " "
+               })
+
       assert declined.decline_kind == :paper_requested
       assert is_nil(declined.decline_reason)
     end
@@ -394,21 +400,48 @@ defmodule Countersign.RequestsTest do
       %{config: config, ref: ref, request: request} = ctx
 
       assert {:error, :reason_too_long} =
-               Requests.decline(config, request, :declined, %{reason: String.duplicate("x", 1001)})
+               Requests.decline(config, request, :declined, %{
+                 token: token(config, request),
+                 reason: String.duplicate("x", 1001)
+               })
 
       assert %Request{status: :pending} = Repo.get!(Request, request.id)
 
       {:ok, [other]} =
         Requests.send(config, %{ref | subject_id: "a-1"}, [%{@recipient | role: "witness"}])
 
-      assert {:error, :not_verified} = Requests.decline(config, other, :declined, %{})
+      assert {:error, :not_verified} =
+               Requests.decline(config, other, :declined, %{token: token(config, other)})
+    end
+
+    test "a token other than the row's declines nothing", %{config: config, request: request} do
+      {other_token, _hash} = Countersign.Token.generate()
+
+      assert {:error, :unusable} =
+               Requests.decline(config, request, :paper_requested, %{token: other_token})
+
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+    end
+
+    test "while the scope is switched off nothing is declined and nobody is told", ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      TestHost.set_enabled(scope_id, false)
+
+      assert {:error, :disabled} =
+               Requests.decline(config, request, :declined, %{token: token(config, request)})
+
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+      assert TestHost.recorded(scope_id, :notifications) == []
     end
 
     test "a declined request can no longer be signed or declined", ctx do
       %{config: config, request: request} = ctx
-      {:ok, _} = Requests.decline(config, request, :declined, %{})
+      token = token(config, request)
+      {:ok, _} = Requests.decline(config, request, :declined, %{token: token})
 
-      assert {:error, :unusable} = Requests.decline(config, request, :paper_requested, %{})
+      assert {:error, :unusable} =
+               Requests.decline(config, request, :paper_requested, %{token: token})
+
       assert {:error, :unusable} = Requests.consent(config, request, %{})
     end
   end
@@ -454,8 +487,11 @@ defmodule Countersign.RequestsTest do
   end
 
   # A typed signature, carrying the token the request's link was sent with.
-  defp typed(config, request) do
+  defp typed(config, request),
+    do: %{signer_name: "M", method: :typed, token: token(config, request)}
+
+  defp token(config, request) do
     {:ok, url} = Requests.link_url(config, Repo.get!(Request, request.id))
-    %{signer_name: "M", method: :typed, token: url |> String.split("/") |> List.last()}
+    url |> String.split("/") |> List.last()
   end
 end
