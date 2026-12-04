@@ -81,7 +81,8 @@ defmodule DemoWeb.SignController do
         signer_name: String.trim(params["signer_name"] || ""),
         method: :typed,
         ip_address: conn.remote_ip |> :inet.ntoa() |> to_string(),
-        user_agent: conn |> get_req_header("user-agent") |> List.first()
+        user_agent: conn |> get_req_header("user-agent") |> List.first(),
+        token: token
       }
 
       with true <- params["consent"] == "true" || {:error, :no_consent},

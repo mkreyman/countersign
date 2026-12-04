@@ -17,9 +17,16 @@ defmodule Countersign.Config do
         )
       end
 
-  `:disclosure`, when given, is `%{version: pos_integer, text: String.t}`
-  (an optional `:sha256` must match the text); it is the electronic-records
-  disclosure a signer accepts before signing.
+  `:disclosure` is the electronic-records disclosure a signer accepts before
+  signing: `%{version: pos_integer, text: String.t}` (an optional `:sha256`
+  must match the text). Left out, it is `Countersign.Disclosure.default/0`;
+  `nil` turns consent off, and then nothing can be signed.
+
+  `:signature_pad`, when given, is `{module, function}`: a function component
+  the signing page renders, with an `:id` assign, to capture a drawn
+  signature. It must push `"signature_captured"` with `%{"image_data" =>
+  "data:image/png;base64,..."}`. Left out, the page offers a typed signature
+  only.
 
   `:sign_path`, default `"/sign"`, is where the host mounts the signing page;
   a link is `base_url <> sign_path <> "/" <> token`.
@@ -38,6 +45,7 @@ defmodule Countersign.Config do
               [
                 :disclosure,
                 :code_worker,
+                :signature_pad,
                 sign_path: "/sign",
                 session_key: "countersign",
                 oban: Oban
@@ -56,7 +64,8 @@ defmodule Countersign.Config do
           sign_path: String.t(),
           session_key: String.t(),
           code_worker: module() | nil,
-          oban: Oban.name()
+          oban: Oban.name(),
+          signature_pad: {module(), atom()} | nil
         }
 
   @behaviours [
@@ -79,7 +88,10 @@ defmodule Countersign.Config do
   @spec new!(keyword() | map()) :: t()
   def new!(opts) when is_list(opts) or is_map(opts) do
     opts = Map.new(opts)
-    allowed = @enforce_keys ++ [:disclosure, :sign_path, :session_key, :code_worker, :oban]
+
+    allowed =
+      @enforce_keys ++
+        [:disclosure, :sign_path, :session_key, :code_worker, :oban, :signature_pad]
 
     case Enum.reject(@enforce_keys, &(Map.get(opts, &1) != nil)) do
       [] -> :ok
@@ -106,11 +118,12 @@ defmodule Countersign.Config do
       delivery: opts.delivery,
       base_url: String.trim_trailing(opts.base_url, "/"),
       secret_key_base: opts.secret_key_base,
-      disclosure: disclosure!(Map.get(opts, :disclosure)),
+      disclosure: disclosure!(Map.get(opts, :disclosure, :default)),
       sign_path: sign_path!(Map.get(opts, :sign_path, "/sign")),
       session_key: session_key!(Map.get(opts, :session_key, "countersign")),
       code_worker: Map.get(opts, :code_worker),
-      oban: Map.get(opts, :oban, Oban)
+      oban: Map.get(opts, :oban, Oban),
+      signature_pad: signature_pad!(Map.get(opts, :signature_pad))
     }
   end
 
@@ -202,6 +215,16 @@ defmodule Countersign.Config do
           "Countersign.Config: :sign_path must be a string, got #{inspect(other)}"
   end
 
+  defp signature_pad!(nil), do: nil
+
+  defp signature_pad!({module, function} = pad) when is_atom(module) and is_atom(function),
+    do: pad
+
+  defp signature_pad!(other) do
+    raise ArgumentError,
+          "Countersign.Config: :signature_pad must be {module, function}, got #{inspect(other)}"
+  end
+
   defp session_key!(key) when is_binary(key) and key != "", do: key
 
   defp session_key!(other) do
@@ -209,6 +232,7 @@ defmodule Countersign.Config do
           "Countersign.Config: :session_key must be a non-empty string, got #{inspect(other)}"
   end
 
+  defp disclosure!(:default), do: Countersign.Disclosure.default()
   defp disclosure!(nil), do: nil
 
   defp disclosure!(%{version: version, text: text} = disclosure)

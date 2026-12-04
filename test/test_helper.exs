@@ -22,4 +22,6 @@ Ecto.Migrator.run(
 
 Ecto.Adapters.SQL.Sandbox.mode(Repo, :manual)
 
+{:ok, _} = Countersign.Test.Endpoint.start_link(Countersign.Test.Endpoint.test_options())
+
 ExUnit.start()
