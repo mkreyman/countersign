@@ -34,6 +34,9 @@ defmodule Demo.Signing.Signable do
   def render_pdf(_agreement, _purpose), do: {:error, :not_supported}
 
   @impl true
+  def type_label(_agreement), do: "Agreement"
+
+  @impl true
   def role_label(_agreement, "signer"), do: "Signer"
 
   @impl true

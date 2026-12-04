@@ -46,21 +46,22 @@ defmodule Mix.Tasks.Countersign.Gen.Migration do
 
   @doc false
   def contents(repo, prefix) do
-    args =
-      case prefix do
-        nil -> "version: 1"
-        prefix -> "version: 1, prefix: #{inspect(prefix)}"
-      end
+    # A new host creates every version at once; down drops it all (to 1).
+    up = args(Countersign.Migrations.current_version(), prefix)
+    down = args(1, prefix)
 
     """
     defmodule #{repo}.Migrations.CreateCountersignTables do
       use Ecto.Migration
 
-      def up, do: Countersign.Migrations.up(#{args})
-      def down, do: Countersign.Migrations.down(#{args})
+      def up, do: Countersign.Migrations.up(#{up})
+      def down, do: Countersign.Migrations.down(#{down})
     end
     """
   end
+
+  defp args(version, nil), do: "version: #{version}"
+  defp args(version, prefix), do: "version: #{version}, prefix: #{inspect(prefix)}"
 
   defp refuse_existing!(path) do
     File.mkdir_p!(path)

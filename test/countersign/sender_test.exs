@@ -94,6 +94,7 @@ defmodule Countersign.SenderTest do
       assert {:ok, resent} = Requests.resend(config, request.id)
       assert resent.status == :pending
       assert resent.send_count == 2
+      assert resent.resent_times == [resent.last_sent_at]
       assert is_nil(Requests.get_by_token(config, old))
       assert Requests.get_by_token(config, token(config, resent)).id == request.id
       assert {:error, :not_found} = Requests.open(config, old)

@@ -14,9 +14,10 @@ implement.
 
 > **Status: 0.1.0-dev.** The data model, the behaviours and the core path
 > (send, open, code, consent, sign), the sender's side (resend, revoke,
-> supersede), and delivery with the daily reminder and expiry are in place.
-> Decline, the signing LiveView, the signing certificate and the PDF seal land
-> in the 0.x releases that follow; see [CHANGELOG.md](CHANGELOG.md).
+> supersede), delivery with the daily reminder and expiry, the signing pages
+> (code, consent, review, sign, decline, copy) and the signing certificate
+> are in place. The PDF seal lands in a 0.x release that follows; see
+> [CHANGELOG.md](CHANGELOG.md).
 > Breaking changes are allowed in 0.x and are recorded there.
 
 ## How it works
@@ -51,9 +52,12 @@ mix countersign.gen.migration
 mix ecto.migrate
 ```
 
-The generated migration calls `Countersign.Migrations.up(version: 1)` and
-`down(version: 1)`. Every statement in it is idempotent, so a migration that
-is retried after a dropped connection succeeds.
+The generated migration calls `Countersign.Migrations.up/1` at the current
+version and `down(version: 1)`. A host that already ran an earlier version
+adds a migration for the new one only (`up(version: 2)`, `down(version: 2)`);
+the versions are listed in `Countersign.Migrations`. Every statement is
+idempotent, so a migration that is retried after a dropped connection
+succeeds.
 
 Countersign needs PostgreSQL 15 or later (`NULLS NOT DISTINCT`).
 
@@ -62,7 +66,7 @@ Countersign needs PostgreSQL 15 or later (`NULLS NOT DISTINCT`).
 | behaviour | what your module answers |
 |---|---|
 | `Countersign.Host` | Is signing on for this scope, how long links live, the name messages show, rate limiting, audit, notifications, HTML to PDF, the clock, and `lock_subject/4`, the per-subject lock every send and signature takes first. |
-| `Countersign.Signable` | Fetch the subject, its content hash, whether it still takes signatures, render it as a PDF, the label of a role, `record_signature/4` (write the signature into your own records) and `store_document/4`. |
+| `Countersign.Signable` | Fetch the subject, its content hash, whether it still takes signatures, render it as a PDF, the name of its kind and the label of a role, `record_signature/4` (write the signature into your own records) and `store_document/4` (keep the signing certificate). |
 | `Countersign.Delivery` | Deliver a link or a code by the request's channel (`email` or `sms`), and whether the address is still reachable. |
 
 A *scope* is your tenant (an account, an organisation), or `nil` in a

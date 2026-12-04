@@ -59,6 +59,9 @@ defmodule Countersign.Request do
           revoke_reason: String.t() | nil,
           failed_reason: String.t() | nil,
           certificate_ref: String.t() | nil,
+          resent_times: [DateTime.t()],
+          verified_times: [DateTime.t()],
+          sign_method: :drawn | :typed | nil,
           sign_ip: String.t() | nil,
           sign_user_agent: String.t() | nil,
           inserted_at: DateTime.t() | nil,
@@ -106,6 +109,9 @@ defmodule Countersign.Request do
     field :revoke_reason, :string
     field :failed_reason, :string
     field :certificate_ref, :string
+    field :resent_times, {:array, :utc_datetime_usec}, default: []
+    field :verified_times, {:array, :utc_datetime_usec}, default: []
+    field :sign_method, Ecto.Enum, values: [:drawn, :typed]
     field :sign_ip, :string
     field :sign_user_agent, :string
 
