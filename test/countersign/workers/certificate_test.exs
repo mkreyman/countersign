@@ -228,6 +228,7 @@ defmodule Countersign.Workers.CertificateTest do
     [code] = Regex.run(~r/code \{[^}]*\}/, html)
     refute td =~ "break-all"
     assert td =~ "overflow-wrap: anywhere"
+    assert td =~ "word-wrap: break-word"
     assert code =~ "word-break: break-all"
   end
 end
