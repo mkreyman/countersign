@@ -198,10 +198,18 @@ defmodule Countersign.Requests do
 
   # A failed or expired request turning pending again can meet another pending
   # request for its role (sent while it sat), which the partial unique index
-  # refuses: that is `{:request_open, role}`, never a raise.
+  # refuses: that is `{:request_open, role}`, never a raise. A new link starts
+  # the signer over: the old link's open, reminder, verification and consent
+  # are cleared, and its unspent codes are consumed so none verifies the new one.
   defp mint_again(config, request) do
     {token, token_hash} = Token.generate()
     now = config.host.now()
+
+    {_, _} =
+      config.repo.update_all(
+        from(c in Code, where: c.signing_request_id == ^request.id and is_nil(c.consumed_at)),
+        set: [consumed_at: now, updated_at: now]
+      )
 
     request
     |> change(
@@ -213,6 +221,7 @@ defmodule Countersign.Requests do
       last_sent_at: now,
       failed_reason: nil,
       opened_at: nil,
+      reminded_at: nil,
       verified_at: nil,
       consented_at: nil,
       consent_version: nil,
@@ -274,8 +283,10 @@ defmodule Countersign.Requests do
 
   @doc """
   Marks `superseded` the pending requests of one subject that a change left
-  behind, in one statement, each with a `:supersede` audit and notice.
-  Answers the requests it moved.
+  behind, in one statement, each with a `:supersede` audit. Answers the
+  requests it moved; notify them with `notify_superseded/2` once the
+  caller's transaction has committed, so a rollback never leaves a notice
+  for a supersede that did not happen.
 
   `content_hash` is the subject's hash now. `mode`:
 
@@ -316,12 +327,18 @@ defmodule Countersign.Requests do
         set: [status: :superseded, last_token_ciphertext: nil, updated_at: now]
       )
 
-    Enum.each(superseded, fn request ->
-      :ok = config.host.audit(:supersede, request, %{})
-      :ok = config.host.notify(:supersede, request)
-    end)
-
+    Enum.each(superseded, &(:ok = config.host.audit(:supersede, &1, %{})))
     {:ok, superseded}
+  end
+
+  @doc """
+  Reports `:supersede` to `c:Countersign.Host.notify/2` for each request
+  `supersede/4` moved. Call it after the transaction that called
+  `supersede/4` commits.
+  """
+  @spec notify_superseded(Config.t(), [Request.t()]) :: :ok
+  def notify_superseded(%Config{} = config, requests) when is_list(requests) do
+    Enum.each(requests, &(:ok = config.host.notify(:supersede, &1)))
   end
 
   defp where_scope(query, nil), do: where(query, [r], is_nil(r.scope_id))
@@ -377,11 +394,27 @@ defmodule Countersign.Requests do
     |> where_scope(Map.get(subject_ref, :scope_id))
   end
 
-  # A host hook from `opts`, called with `args`; an absent hook passes.
+  # A host hook from `opts`, called with `args`; an absent hook passes. A hook
+  # answers `:ok` or `{:error, reason}`, nothing else: any other value would
+  # flow into the caller's `with` as its result, so it raises instead.
   defp run_hook(opts, key, args) when is_list(args) do
     case Keyword.fetch(opts, key) do
-      :error -> :ok
-      {:ok, fun} when is_function(fun, length(args)) -> apply(fun, args)
+      :error ->
+        :ok
+
+      {:ok, fun} when is_function(fun, length(args)) ->
+        case apply(fun, args) do
+          :ok ->
+            :ok
+
+          {:error, _reason} = error ->
+            error
+
+          other ->
+            raise ArgumentError,
+                  "the #{inspect(key)} hook must answer :ok or {:error, reason}, got: " <>
+                    inspect(other, limit: 5)
+        end
     end
   end
 

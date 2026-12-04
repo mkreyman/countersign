@@ -27,7 +27,9 @@ allowed in 0.x and are marked **Breaking**.
   `:before_insert` and `:after_insert` hooks run in its transaction after
   the subject lock; `resend/3` (a new token, at most 5 sends by default,
   `:before_resend`/`:after_resend` hooks, a changed subject supersedes);
-  `revoke/4`; `supersede/4` (`:all`, `:stale`, `{:filled, roles, except_id}`);
+  `revoke/4`; `supersede/4` (`:all`, `:stale`, `{:filled, roles, except_id}`;
+  audited in the caller's transaction, notified after commit through
+  `notify_superseded/2`);
   `get_by_token/2`, `list/3` and `count/2`. The host event set gains
   `:resend`.
 - The demo app in `examples/demo`.

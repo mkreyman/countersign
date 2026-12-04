@@ -69,6 +69,18 @@ defmodule Countersign.SenderTest do
     end
   end
 
+  describe "a hook's answer" do
+    test "other than :ok or {:error, _} raises rather than becoming the result", ctx do
+      %{config: config, ref: ref} = ctx
+
+      assert_raise ArgumentError, ~r/:after_insert hook must answer :ok/, fn ->
+        Requests.send(config, ref, [@recipient], after_insert: fn _ -> {:ok, :job} end)
+      end
+
+      assert Repo.aggregate(Request, :count) == 0
+    end
+  end
+
   describe "resend/3" do
     setup %{config: config, ref: ref} do
       {:ok, [request]} = Requests.send(config, ref, [@recipient])
@@ -86,6 +98,20 @@ defmodule Countersign.SenderTest do
       assert Requests.get_by_token(config, token(config, resent)).id == request.id
       assert {:error, :not_found} = Requests.open(config, old)
       assert :resend in events(scope_id, :audits)
+    end
+
+    test "starts the signer over: a code sent for the old link and the reminder are gone", ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      :ok = Requests.request_code(config, request)
+      old_code = TestHost.last_code(scope_id, request.id)
+
+      Repo.update_all(from(r in Request, where: r.id == ^request.id),
+        set: [reminded_at: DateTime.utc_now()]
+      )
+
+      assert {:ok, resent} = Requests.resend(config, request.id)
+      assert is_nil(resent.reminded_at)
+      assert {:error, :invalid_code} = Requests.verify_code(config, resent, old_code)
     end
 
     test "stops after five sends", %{config: config, request: request} do
@@ -194,10 +220,14 @@ defmodule Countersign.SenderTest do
       assert {:ok, [_, _]} = Requests.supersede(config, ref, TestHost.hash("v2"), :stale)
     end
 
-    test ":all moves every pending request and notifies each", ctx do
+    test ":all moves every pending request, audits each, and notifies only when asked", ctx do
       %{config: config, scope_id: scope_id, ref: ref, hash: hash} = ctx
       assert {:ok, moved} = Requests.supersede(config, ref, hash, :all)
       assert Enum.all?(moved, &(&1.status == :superseded and is_nil(&1.last_token_ciphertext)))
+      assert [:send, :send, :supersede, :supersede] = events(scope_id, :audits)
+      assert TestHost.recorded(scope_id, :notifications) == []
+
+      assert :ok = Requests.notify_superseded(config, moved)
       assert [{:supersede, _}, {:supersede, _}] = TestHost.recorded(scope_id, :notifications)
     end
 
