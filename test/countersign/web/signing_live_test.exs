@@ -44,9 +44,11 @@ defmodule Countersign.Web.SigningLiveTest do
     }
   end
 
+  defp signer_entry(request),
+    do: %{"request_id" => request.id, "verified_at" => System.os_time(:second)}
+
   defp signer_conn(request) do
-    entry = %{"request_id" => request.id, "verified_at" => System.os_time(:second)}
-    build_conn() |> Plug.Test.init_test_session(%{"remote_signing" => entry})
+    build_conn() |> Plug.Test.init_test_session(%{"remote_signing" => signer_entry(request)})
   end
 
   defp open(ctx), do: live(signer_conn(ctx.request), "/sign/#{ctx.token}/review")
@@ -56,6 +58,39 @@ defmodule Countersign.Web.SigningLiveTest do
   end
 
   defp reload(%Request{id: id}), do: Repo.get!(Request, id)
+
+  describe "the signer's IP" do
+    defp sign_typed(view) do
+      consent(view)
+      view |> element("#signing-type-instead") |> render_click()
+
+      view
+      |> form("#signing-form", signature: %{name: "Mary Smith", typed_name: "Mary Smith"})
+      |> render_submit()
+
+      assert has_element?(view, "#signing-done")
+    end
+
+    test "is the one the host's plug put in the session", ctx do
+      conn =
+        Plug.Test.init_test_session(build_conn(), %{
+          "remote_signing" => signer_entry(ctx.request),
+          "client_ip" => "198.51.100.7"
+        })
+
+      {:ok, view, _html} = live(conn, "/sign/#{ctx.token}/review")
+      sign_typed(view)
+
+      assert reload(ctx.request).sign_ip == "198.51.100.7"
+    end
+
+    test "is the socket's peer when the session holds none", ctx do
+      {:ok, view, _html} = open(ctx)
+      sign_typed(view)
+
+      assert reload(ctx.request).sign_ip == "127.0.0.1"
+    end
+  end
 
   describe "the gate" do
     test "sends a browser with no verified code back to the landing page", ctx do

@@ -19,6 +19,7 @@ defmodule Countersign.Test.SigningConfig do
     do:
       Countersign.TestHost.config(
         session_key: "remote_signing",
+        client_ip_session_key: "client_ip",
         signature_pad: {Countersign.Test.Pad, :pad}
       )
 end

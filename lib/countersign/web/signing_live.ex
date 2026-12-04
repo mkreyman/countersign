@@ -34,14 +34,14 @@ defmodule Countersign.Web.SigningLive do
   @image_max_bytes 50 * 1024
 
   @impl Phoenix.LiveView
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
     %{countersign_config: config, signing_request: request} = socket.assigns
 
     socket =
       socket
       |> assign(
         sender: config.host.display_name(request.scope_id),
-        meta: connect_meta(socket),
+        meta: connect_meta(socket, config, session),
         error: nil,
         method: if(config.signature_pad, do: :drawn, else: :typed),
         image: nil,
@@ -64,14 +64,27 @@ defmodule Countersign.Web.SigningLive do
     if connected?(socket), do: to_review(socket), else: assign(socket, step: :loading)
   end
 
-  defp connect_meta(socket) do
+  # The signer's IP: the one the host's plug put in the session
+  # (`:client_ip_session_key`), else the socket's peer, which behind a proxy
+  # is the proxy.
+  defp connect_meta(socket, config, session) do
     if connected?(socket) do
       %{
-        ip_address: socket |> get_connect_info(:peer_data) |> peer_ip(),
+        ip_address:
+          session_ip(config, session) || socket |> get_connect_info(:peer_data) |> peer_ip(),
         user_agent: get_connect_info(socket, :user_agent)
       }
     else
       %{}
+    end
+  end
+
+  defp session_ip(%{client_ip_session_key: nil}, _session), do: nil
+
+  defp session_ip(%{client_ip_session_key: key}, session) do
+    case session[key] do
+      ip when is_binary(ip) and ip != "" -> ip
+      _none -> nil
     end
   end
 
