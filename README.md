@@ -161,6 +161,37 @@ answers false for a scope, a delivery snoozes and no reminder goes out, but
 links still expire on their date. A link that cannot be delivered after
 the last attempt fails the request.
 
+## The signer's pages
+
+`Countersign.Router.countersign_routes/2` mounts the landing page, the code
+request and the code check (`Countersign.Web.LinkController`) under the
+config's `:sign_path`:
+
+```elixir
+import Countersign.Router
+
+pipeline :signing do
+  plug :accepts, ["html"]
+  plug :fetch_session
+  plug :protect_from_forgery
+  plug :put_secure_browser_headers, %{"referrer-policy" => "no-referrer"}
+  plug :put_root_layout, html: {MyAppWeb.Layouts, :signing}
+end
+
+scope "/" do
+  pipe_through :signing
+  countersign_routes "/sign", MyApp.Signing
+end
+```
+
+`MyApp.Signing.config/0` answers the config. The two POST routes carry the
+code and are declared with `log: false`; keep the token's paths out of your
+request log too. A verified code puts `%{"request_id", "verified_at"}` in the
+session under `:session_key`, and the controller redirects to
+`<sign_path>/<token>/review` (or `/copy` for a request already signed, for 30
+days after signing). Name a module that `use`s `Countersign.Workers.Code` as
+`:code_worker` to send codes from a job instead of the request.
+
 ## Quick start: the demo app
 
 `examples/demo` is a small Phoenix app that signs one kind of thing, an

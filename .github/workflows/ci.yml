@@ -132,7 +132,10 @@ jobs:
           path: |
             examples/demo/deps
             examples/demo/_build
-          key: demo-${{ hashFiles('mix.lock', 'examples/demo/mix.lock') }}
+          # The sources are in the key: a demo module compiled against an older
+          # package struct is kept by a lock-only key, and the type checker then
+          # compares the new struct with the old one.
+          key: demo-${{ hashFiles('mix.lock', 'examples/demo/mix.lock', 'lib/**/*.ex', 'examples/demo/lib/**/*.ex') }}
       - run: mix local.hex --force && mix local.rebar --force
       - run: mix deps.get
       - run: mix compile --warnings-as-errors

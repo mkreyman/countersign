@@ -12,7 +12,14 @@ end
 {:ok, _} = Application.ensure_all_started(:ecto_sql)
 {:ok, _} = Repo.start_link()
 
-Ecto.Migrator.run(Repo, [{1, Countersign.Test.Migration}], :up, all: true, log: false)
+Ecto.Migrator.run(
+  Repo,
+  [{1, Countersign.Test.Migration}, {2, Countersign.Test.ObanMigration}],
+  :up,
+  all: true,
+  log: false
+)
+
 Ecto.Adapters.SQL.Sandbox.mode(Repo, :manual)
 
 ExUnit.start()

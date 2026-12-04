@@ -23,10 +23,25 @@ defmodule Countersign.Config do
 
   `:sign_path`, default `"/sign"`, is where the host mounts the signing page;
   a link is `base_url <> sign_path <> "/" <> token`.
+
+  `:session_key`, default `"countersign"`, is the session key
+  `Countersign.Web.LinkController` keeps a verified code under.
+
+  `:code_worker`, when given, is a module that `use`s
+  `Countersign.Workers.Code`: `Countersign.Requests.request_code/2` then
+  enqueues the code's delivery on `:oban` (default `Oban`) in the transaction
+  that wrote the code, instead of delivering it in the caller's process.
   """
 
   @enforce_keys [:repo, :host, :signable, :delivery, :base_url, :secret_key_base]
-  defstruct @enforce_keys ++ [:disclosure, sign_path: "/sign"]
+  defstruct @enforce_keys ++
+              [
+                :disclosure,
+                :code_worker,
+                sign_path: "/sign",
+                session_key: "countersign",
+                oban: Oban
+              ]
 
   @type disclosure :: %{version: pos_integer(), text: String.t(), sha256: String.t()}
 
@@ -38,7 +53,10 @@ defmodule Countersign.Config do
           base_url: String.t(),
           secret_key_base: String.t(),
           disclosure: disclosure() | nil,
-          sign_path: String.t()
+          sign_path: String.t(),
+          session_key: String.t(),
+          code_worker: module() | nil,
+          oban: Oban.name()
         }
 
   @behaviours [
@@ -61,7 +79,7 @@ defmodule Countersign.Config do
   @spec new!(keyword() | map()) :: t()
   def new!(opts) when is_list(opts) or is_map(opts) do
     opts = Map.new(opts)
-    allowed = @enforce_keys ++ [:disclosure, :sign_path]
+    allowed = @enforce_keys ++ [:disclosure, :sign_path, :session_key, :code_worker, :oban]
 
     case Enum.reject(@enforce_keys, &(Map.get(opts, &1) != nil)) do
       [] -> :ok
@@ -89,7 +107,10 @@ defmodule Countersign.Config do
       base_url: String.trim_trailing(opts.base_url, "/"),
       secret_key_base: opts.secret_key_base,
       disclosure: disclosure!(Map.get(opts, :disclosure)),
-      sign_path: sign_path!(Map.get(opts, :sign_path, "/sign"))
+      sign_path: sign_path!(Map.get(opts, :sign_path, "/sign")),
+      session_key: session_key!(Map.get(opts, :session_key, "countersign")),
+      code_worker: Map.get(opts, :code_worker),
+      oban: Map.get(opts, :oban, Oban)
     }
   end
 
@@ -179,6 +200,13 @@ defmodule Countersign.Config do
   defp sign_path!(other) do
     raise ArgumentError,
           "Countersign.Config: :sign_path must be a string, got #{inspect(other)}"
+  end
+
+  defp session_key!(key) when is_binary(key) and key != "", do: key
+
+  defp session_key!(other) do
+    raise ArgumentError,
+          "Countersign.Config: :session_key must be a non-empty string, got #{inspect(other)}"
   end
 
   defp disclosure!(nil), do: nil

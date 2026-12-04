@@ -428,9 +428,13 @@ defmodule Countersign.Requests do
   """
   @spec open(Config.t(), String.t()) ::
           {:ok, Request.t()} | {:error, :not_found | {:unusable, Request.t()}}
-  def open(%Config{} = config, token) do
+  def open(%Config{} = config, token) when is_binary(token) do
+    # Looked up whatever the token's shape, so a malformed token costs the
+    # same as an unknown one.
+    found = config.repo.get_by(Request, token_hash: Token.hash(token))
+
     with true <- Token.valid_format?(token),
-         %Request{} = request <- config.repo.get_by(Request, token_hash: Token.hash(token)) do
+         %Request{} = request <- found do
       now = config.host.now()
 
       cond do
@@ -455,26 +459,127 @@ defmodule Countersign.Requests do
   end
 
   @doc """
-  Issues a new six-digit code for a live request and delivers it to the
+  Resolves a link token for the page a signer lands on: `{:ok, request}`
+  for a live request (stamping `opened_at` on the first open, as `open/2`)
+  and for a signed request still inside its copy window
+  (`Countersign.Request.copyable?/2`), so a signer whose session ended can
+  come back for the copy. Otherwise as `open/2`: `{:error, :not_found}` for
+  a malformed or unknown token, `{:error, {:unusable, request}}` for any
+  other known request.
+  """
+  @spec landing(Config.t(), String.t()) ::
+          {:ok, Request.t()} | {:error, :not_found | {:unusable, Request.t()}}
+  def landing(%Config{} = config, token) do
+    case open(config, token) do
+      {:error, {:unusable, request}} = unusable ->
+        if Request.copyable?(request, config.host.now()), do: {:ok, request}, else: unusable
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
+  Issues a new six-digit code for a request the signer may open
+  (`landing/2`: live, or signed and still copyable) and sends it to the
   request's own address and channel.
 
-  Limited to #{@code_window_limit} codes per request per 10 minutes,
-  #{@codes_per_request_per_day} per request per day, and the host's
-  `c:Countersign.Host.codes_per_day/1` per scope, through
-  `c:Countersign.Host.check_rate/3`. Answers `:ok`,
-  `{:error, :rate_limited}`, `{:error, :unusable}` or the delivery's error;
-  a permanent delivery failure also fails the request (`deliver_link/3`).
+  Refuses with `{:error, :disabled}` while `c:Countersign.Host.enabled?/1`
+  answers false for the scope, with `{:error, {:unreachable, reason}}` when
+  `c:Countersign.Delivery.reachable/1` says the address can no longer be
+  reached (a number that opted out), and with `{:error, :rate_limited}` past
+  #{@code_window_limit} codes per request per 10 minutes,
+  #{@codes_per_request_per_day} per request per day, or the host's
+  `c:Countersign.Host.codes_per_day/1` per scope (all through
+  `c:Countersign.Host.check_rate/3`).
+
+  With a `:code_worker` in the config the code's delivery job is inserted
+  in the transaction that wrote the code, and `:ok` means it is queued.
+  Without one the code is delivered here: `:ok`, `{:error, :retry}`, or a
+  permanent failure, which also fails a pending request (`fail/3`).
   """
   @spec request_code(Config.t(), Request.t()) :: :ok | {:error, term()}
   def request_code(%Config{} = config, %Request{} = request) do
     now = config.host.now()
 
-    with true <- Request.live?(request, now) || {:error, :unusable},
-         :ok <- check_code_rates(config, request),
-         code = Code.generate(),
-         {:ok, _code} <- insert_code(config, request, code, now) do
+    with true <- openable?(request, now) || {:error, :unusable},
+         true <- config.host.enabled?(request.scope_id) || {:error, :disabled},
+         :ok <- reachable(config, request),
+         :ok <- check_code_rates(config, request) do
+      issue_code(config, request, Code.generate(), now)
+    end
+  end
+
+  defp openable?(request, now), do: Request.live?(request, now) or Request.copyable?(request, now)
+
+  defp reachable(config, request) do
+    case config.delivery.reachable(with_address(config, request)) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:unreachable, reason}}
+    end
+  end
+
+  defp issue_code(%Config{code_worker: nil} = config, request, code, now) do
+    with {:ok, _code} <- insert_code(config, request, code, now) do
       config.delivery.deliver_code(with_address(config, request), code)
       |> after_delivery(config, request)
+    end
+  end
+
+  defp issue_code(%Config{code_worker: worker} = config, request, code, now) do
+    transaction(config, fn ->
+      with {:ok, row} <- insert_code(config, request, code, now),
+           {:ok, _job} <- Oban.insert(config.oban, worker.job(row, request)) do
+        {:ok, :queued}
+      end
+    end)
+    |> case do
+      {:ok, :queued} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc """
+  Delivers the code `code_id` of `request` (a `Countersign.Workers.Code`
+  job's work): decrypts it and hands it to
+  `c:Countersign.Delivery.deliver_code/2`. A code consumed or past its
+  expiry, or a request the signer may no longer open, sends nothing and
+  answers `:ok`, and so does a scope switched off since the code was asked
+  for (`c:Countersign.Host.enabled?/1`): the code lives 10 minutes, so it is
+  dropped rather than held. A permanent failure fails a pending request
+  (`fail/3`).
+  """
+  @spec deliver_code(Config.t(), Request.t(), Ecto.UUID.t()) :: :ok | {:error, term()}
+  def deliver_code(%Config{} = config, %Request{} = request, code_id) do
+    now = config.host.now()
+
+    with true <- openable?(request, now),
+         true <- config.host.enabled?(request.scope_id),
+         %Code{} = row <-
+           config.repo.one(
+             from(c in Code,
+               where:
+                 c.id == ^code_id and c.signing_request_id == ^request.id and
+                   is_nil(c.consumed_at) and c.expires_at > ^now
+             )
+           ),
+         {:ok, code} <- Crypto.decrypt(config, :code, row.code_ciphertext) do
+      config.delivery.deliver_code(with_address(config, request), code)
+      |> after_delivery(config, request)
+    else
+      _spent_expired_or_closed -> :ok
+    end
+  end
+
+  @doc """
+  The guesses left on the request's newest unexpired, unconsumed code, `0`
+  when it has none.
+  """
+  @spec code_attempts_left(Config.t(), Request.t()) :: non_neg_integer()
+  def code_attempts_left(%Config{} = config, %Request{} = request) do
+    case current_code(config, request, config.host.now()) do
+      %Code{attempts: attempts} -> max(Code.max_attempts() - attempts, 0)
+      nil -> 0
     end
   end
 
@@ -483,7 +588,9 @@ defmodule Countersign.Requests do
 
   The attempt is spent by a conditional UPDATE before Bcrypt runs, so a
   retried POST never earns an extra guess. On a match the code is consumed
-  and `verified_at` is stamped. Answers `{:ok, request}`,
+  and `verified_at` is stamped. A signed request inside its copy window
+  verifies too, for the copy, and keeps its `verified_at`, the time the
+  signer proved the address before signing. Answers `{:ok, request}`,
   `{:error, :invalid_code}` or `{:error, :too_many_attempts}`.
   """
   @spec verify_code(Config.t(), Request.t(), String.t()) ::
@@ -491,13 +598,12 @@ defmodule Countersign.Requests do
   def verify_code(%Config{} = config, %Request{} = request, code) when is_binary(code) do
     now = config.host.now()
 
-    with true <- Request.live?(request, now) || {:error, :unusable},
+    with true <- openable?(request, now) || {:error, :unusable},
          %Code{} = row <- current_code(config, request, now) || :no_code,
          :ok <- spend_attempt(config, row),
          true <- Bcrypt.verify_pass(code, row.code_hash) || {:error, :invalid_code},
          {1, _} <- consume(config, row, now) do
-      request = change(request, verified_at: now) |> config.repo.update!()
-      {:ok, request}
+      {:ok, stamp_verified(config, request, now)}
     else
       :no_code ->
         Bcrypt.no_user_verify()
@@ -510,6 +616,14 @@ defmodule Countersign.Requests do
         error
     end
   end
+
+  # `verified_at` is the time the signer proved control of the address before
+  # signing, part of the signing evidence. A code checked for the copy of a
+  # signed request admits the signer to the copy and changes no evidence.
+  defp stamp_verified(_config, %Request{status: :signed} = request, _now), do: request
+
+  defp stamp_verified(config, request, now),
+    do: request |> change(verified_at: now) |> config.repo.update!()
 
   @doc """
   Records that the signer accepted the configured electronic-records
