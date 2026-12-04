@@ -9,6 +9,10 @@ allowed in 0.x and are marked **Breaking**.
 
 ### Added
 
+- `Countersign.Config` `:client_ip_session_key`: the session key under which the
+  host's plug keeps the signer's client IP. The signing page records that IP,
+  and the socket's peer only when the session holds none, so a page served
+  behind a proxy records the signer and not the proxy.
 - `Countersign.Seal`: `seal/3` adds an Ed25519 and an SLH-DSA PAdES
   signature (`ETSI.CAdES.detached`) to a PDF as two incremental updates;
   `verify/1` checks them. `Countersign.Seal.Cert` makes and reads the

@@ -27,6 +27,9 @@ defmodule Countersign.Router do
   well, and send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`
   from the pipeline. The host's LiveView socket must offer the
   `:peer_data` and `:user_agent` connect info, which the signature records.
+  Behind a proxy the peer is the proxy: a host there derives the client IP
+  in its own plug, keeps it in the session and names that key in the
+  config's `:client_ip_session_key`, and the signature records it instead.
   A router mounts the signing page once: a second `countersign_routes` in
   the same router repeats the `:countersign` live_session.
 

@@ -34,6 +34,12 @@ defmodule Countersign.Config do
   `:session_key`, default `"countersign"`, is the session key
   `Countersign.Web.LinkController` keeps a verified code under.
 
+  `:client_ip_session_key`, when given, is the session key under which the
+  host's own plug keeps the signer's client IP, derived from a header the
+  host's proxy sets and a client cannot forge. The signing page records that
+  IP when the session holds one, and the socket's peer address otherwise. A
+  page served behind a proxy needs it: the peer there is the proxy.
+
   `:code_worker`, when given, is a module that `use`s
   `Countersign.Workers.Code`: `Countersign.Requests.request_code/2` then
   enqueues the code's delivery on `:oban` (default `Oban`) in the transaction
@@ -51,6 +57,7 @@ defmodule Countersign.Config do
                 :code_worker,
                 :certificate_worker,
                 :signature_pad,
+                :client_ip_session_key,
                 sign_path: "/sign",
                 session_key: "countersign",
                 oban: Oban
@@ -71,7 +78,8 @@ defmodule Countersign.Config do
           code_worker: module() | nil,
           certificate_worker: module() | nil,
           oban: Oban.name(),
-          signature_pad: {module(), atom()} | nil
+          signature_pad: {module(), atom()} | nil,
+          client_ip_session_key: String.t() | nil
         }
 
   @behaviours [
@@ -104,7 +112,8 @@ defmodule Countersign.Config do
           :code_worker,
           :certificate_worker,
           :oban,
-          :signature_pad
+          :signature_pad,
+          :client_ip_session_key
         ]
 
     case Enum.reject(@enforce_keys, &(Map.get(opts, &1) != nil)) do
@@ -138,7 +147,8 @@ defmodule Countersign.Config do
       code_worker: Map.get(opts, :code_worker),
       certificate_worker: Map.get(opts, :certificate_worker),
       oban: Map.get(opts, :oban, Oban),
-      signature_pad: signature_pad!(Map.get(opts, :signature_pad))
+      signature_pad: signature_pad!(Map.get(opts, :signature_pad)),
+      client_ip_session_key: client_ip_session_key!(Map.get(opts, :client_ip_session_key))
     }
   end
 
@@ -238,6 +248,14 @@ defmodule Countersign.Config do
   defp signature_pad!(other) do
     raise ArgumentError,
           "Countersign.Config: :signature_pad must be {module, function}, got #{inspect(other)}"
+  end
+
+  defp client_ip_session_key!(nil), do: nil
+  defp client_ip_session_key!(key) when is_binary(key) and key != "", do: key
+
+  defp client_ip_session_key!(other) do
+    raise ArgumentError,
+          "Countersign.Config: :client_ip_session_key must be a non-empty string, got #{inspect(other)}"
   end
 
   defp session_key!(key) when is_binary(key) and key != "", do: key

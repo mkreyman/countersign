@@ -49,6 +49,17 @@ defmodule Countersign.ConfigTest do
     end
   end
 
+  test "takes no client IP session key by default, a non-empty one when given" do
+    assert %Config{client_ip_session_key: nil} = Config.new!(valid())
+
+    assert %Config{client_ip_session_key: "client_ip"} =
+             Config.new!(valid() ++ [client_ip_session_key: "client_ip"])
+
+    assert_raise ArgumentError, ~r/:client_ip_session_key must be a non-empty string/, fn ->
+      Config.new!(valid() ++ [client_ip_session_key: ""])
+    end
+  end
+
   test "names a missing key" do
     assert_raise ArgumentError, ~r/missing \[:delivery\]/, fn ->
       valid() |> Keyword.delete(:delivery) |> Config.new!()
