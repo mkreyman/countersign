@@ -20,7 +20,16 @@ defmodule Countersign.Host do
 
   @typedoc "An event `Countersign.Requests` reports to `c:audit/3` and `c:notify/2`."
   @type event ::
-          :send | :view | :consent | :sign | :decline | :revoke | :supersede | :expire | :fail
+          :send
+          | :resend
+          | :view
+          | :consent
+          | :sign
+          | :decline
+          | :revoke
+          | :supersede
+          | :expire
+          | :fail
 
   @doc "Whether remote signing is switched on for `scope_id`. A send for a disabled scope is refused."
   @callback enabled?(scope_id()) :: boolean()

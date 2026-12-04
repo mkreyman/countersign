@@ -6,8 +6,11 @@ defmodule Countersign.Requests do
   `open/2` resolves a link token, `request_code/2` and `verify_code/3` prove
   control of the address, `consent/3` records the electronic-records
   consent and `sign/3` records the signature through the host's
-  `c:Countersign.Signable.record_signature/4`. Resend, revoke, supersede,
-  decline, reminders and expiry follow in later releases.
+  `c:Countersign.Signable.record_signature/4`. The sender's side: `resend/3`
+  mints a new link, `revoke/4` withdraws one, `supersede/4` retires the
+  requests a changed or filled subject left behind, and `get_by_token/2`,
+  `list/3` and `count/2` read them. Decline, reminders and expiry follow in
+  later releases.
 
   Every function takes a `Countersign.Config` first and reads nothing else.
   """
@@ -66,31 +69,319 @@ defmodule Countersign.Requests do
 
   The link token is not returned; it is kept encrypted on the row, and
   `link_url/2` rebuilds the link for delivery.
+
+  ## Options
+
+    * `:before_insert` - `(subject -> :ok | {:error, reason})`, run in the
+      transaction after the lock and the fetch, before any insert: the
+      host's own existence checks (another channel's open request, a line
+      signed elsewhere) belong here, so they and the insert serialise on the
+      subject lock. An error rolls back and is answered as is.
+    * `:after_insert` - `([Request.t()] -> :ok | {:error, reason})`, run in
+      the same transaction after the inserts and their audits: the host
+      enqueues its delivery jobs here, so a request and its job commit
+      together.
   """
-  @spec send(Config.t(), subject_ref(), [recipient()]) ::
+  @spec send(Config.t(), subject_ref(), [recipient()], keyword()) ::
           {:ok, [Request.t()]} | {:error, term()}
-  def send(%Config{} = config, %{subject_type: type, subject_id: id} = subject_ref, recipients)
+  def send(config, subject_ref, recipients, opts \\ [])
+
+  def send(
+        %Config{} = config,
+        %{subject_type: type, subject_id: id} = subject_ref,
+        recipients,
+        opts
+      )
       when is_binary(type) and is_binary(id) and is_list(recipients) and recipients != [] do
     scope_id = Map.get(subject_ref, :scope_id)
 
     if config.host.enabled?(scope_id) do
       transaction(config, fn ->
         :ok = config.host.lock_subject(config.repo, scope_id, type, id)
-        send_locked(config, subject_ref, recipients)
+        send_locked(config, subject_ref, recipients, opts)
       end)
     else
       {:error, :disabled}
     end
   end
 
-  defp send_locked(config, %{subject_type: type, subject_id: id} = subject_ref, recipients) do
+  defp send_locked(config, %{subject_type: type, subject_id: id} = subject_ref, recipients, opts) do
     scope_id = Map.get(subject_ref, :scope_id)
 
     with {:ok, subject} <- fetch_signable(config, scope_id, type, id),
+         :ok <- run_hook(opts, :before_insert, [subject]),
          base = send_base(config, subject_ref, subject),
-         {:ok, requests} <- insert_all_recipients(config, base, recipients) do
-      Enum.each(requests, &(:ok = config.host.audit(:send, &1, %{})))
+         {:ok, requests} <- insert_all_recipients(config, base, recipients),
+         :ok <- Enum.each(requests, &(:ok = config.host.audit(:send, &1, %{}))),
+         :ok <- run_hook(opts, :after_insert, [requests]) do
       {:ok, requests}
+    end
+  end
+
+  @max_sends 5
+
+  @doc """
+  Sends a pending, failed or expired request again under a new link.
+
+  In one transaction: the host's subject lock, then the request row locked
+  `FOR UPDATE`. A request no longer pending, failed or expired answers
+  `{:error, :not_resendable}`; one already sent `:max_sends` times (default
+  #{@max_sends}, the first send included) answers `{:error, :resend_limit}`.
+  The subject is fetched (`{:error, :not_found}` or `{:error, :not_signable}`);
+  when its content hash no longer equals the request's, the request is marked
+  `superseded` (that commits, with its `:supersede` audit and notice) and the
+  answer is `{:error, :superseded}`. Otherwise a new token replaces the old,
+  which stops resolving, and the request turns `pending` with a new
+  `expires_at`, `send_count` one higher and `last_sent_at` now, audited as
+  `:resend`. Refused `{:error, :disabled}` while the host has signing off.
+
+  ## Options
+
+    * `:max_sends` - the send limit, default #{@max_sends}.
+    * `:before_resend` - `(subject, Request.t() -> :ok | {:error, reason})`,
+      run after the checks above and before the update, with the locked row:
+      the host re-checks there what may have changed while a failed or
+      expired request sat (another channel opened, the line signed).
+    * `:after_resend` - `(Request.t() -> :ok | {:error, reason})`, run after
+      the update in the same transaction, for the delivery job.
+  """
+  @spec resend(Config.t(), Ecto.UUID.t(), keyword()) :: {:ok, Request.t()} | {:error, term()}
+  def resend(%Config{} = config, request_id, opts \\ []) do
+    with %Request{} = request <- config.repo.get(Request, request_id) || {:error, :not_found},
+         true <- config.host.enabled?(request.scope_id) || {:error, :disabled} do
+      result =
+        transaction(config, fn ->
+          :ok =
+            config.host.lock_subject(
+              config.repo,
+              request.scope_id,
+              request.subject_type,
+              request.subject_id
+            )
+
+          resend_locked(config, request_id, opts)
+        end)
+
+      case result do
+        {:ok, {:superseded, superseded}} ->
+          :ok = config.host.notify(:supersede, superseded)
+          {:error, :superseded}
+
+        other ->
+          other
+      end
+    end
+  end
+
+  defp resend_locked(config, request_id, opts) do
+    max_sends = Keyword.get(opts, :max_sends, @max_sends)
+    locked = config.repo.one(from(r in Request, where: r.id == ^request_id, lock: "FOR UPDATE"))
+
+    with %Request{} <- locked || {:error, :not_found},
+         true <- locked.status in [:pending, :failed, :expired] || {:error, :not_resendable},
+         true <- locked.send_count < max_sends || {:error, :resend_limit},
+         {:ok, subject} <- fetch_signable(config, locked) do
+      if config.signable.content_hash(subject) == locked.content_sha256,
+        do: mint_resend(config, subject, locked, opts),
+        else: {:ok, {:superseded, supersede!(config, locked, %{})}}
+    end
+  end
+
+  defp mint_resend(config, subject, locked, opts) do
+    with :ok <- run_hook(opts, :before_resend, [subject, locked]),
+         {:ok, resent} <- mint_again(config, locked),
+         :ok <- config.host.audit(:resend, resent, %{}),
+         :ok <- run_hook(opts, :after_resend, [resent]) do
+      {:ok, resent}
+    end
+  end
+
+  # A failed or expired request turning pending again can meet another pending
+  # request for its role (sent while it sat), which the partial unique index
+  # refuses: that is `{:request_open, role}`, never a raise.
+  defp mint_again(config, request) do
+    {token, token_hash} = Token.generate()
+    now = config.host.now()
+
+    request
+    |> change(
+      status: :pending,
+      token_hash: token_hash,
+      last_token_ciphertext: Crypto.encrypt(config, :token, token),
+      expires_at: DateTime.add(now, config.host.link_days(request.scope_id), :day),
+      send_count: request.send_count + 1,
+      last_sent_at: now,
+      failed_reason: nil,
+      opened_at: nil,
+      verified_at: nil,
+      consented_at: nil,
+      consent_version: nil,
+      consent_sha256: nil
+    )
+    |> unique_constraint(:role, name: :signing_requests_one_pending_per_role_index)
+    |> config.repo.update()
+    |> case do
+      {:ok, resent} -> {:ok, resent}
+      {:error, %Ecto.Changeset{}} -> {:error, {:request_open, request.role}}
+    end
+  end
+
+  @doc """
+  Withdraws a pending request: `revoked`, `revoked_at`, `revoked_by_ref`
+  (option `:revoked_by_ref`) and `revoke_reason`, with its token cleared and
+  a `:revoke` audit. The reason is trimmed and must be 3 to 1000 characters
+  (`{:error, :invalid_reason}`); a request in any other status answers
+  `{:error, :not_pending}`, and an unknown id `{:error, :not_found}`. Only a
+  row still pending moves, so a revoke racing a signature or a resend never
+  turns a finished row back.
+  """
+  @spec revoke(Config.t(), Ecto.UUID.t(), String.t(), keyword()) ::
+          {:ok, Request.t()} | {:error, :invalid_reason | :not_pending | :not_found}
+  def revoke(%Config{} = config, request_id, reason, opts \\ []) do
+    reason = if is_binary(reason), do: String.trim(reason), else: ""
+    now = config.host.now()
+
+    with true <- String.length(reason) in 3..1000 || {:error, :invalid_reason} do
+      case config.repo.update_all(
+             from(r in Request,
+               where: r.id == ^request_id and r.status == ^:pending,
+               select: r
+             ),
+             set: [
+               status: :revoked,
+               revoked_at: now,
+               revoked_by_ref: Keyword.get(opts, :revoked_by_ref),
+               revoke_reason: reason,
+               last_token_ciphertext: nil,
+               updated_at: now
+             ]
+           ) do
+        {1, [revoked]} ->
+          :ok = config.host.audit(:revoke, revoked, %{})
+          {:ok, revoked}
+
+        {0, _} ->
+          not_pending_or_missing(config, request_id)
+      end
+    end
+  end
+
+  defp not_pending_or_missing(config, request_id) do
+    if config.repo.get(Request, request_id),
+      do: {:error, :not_pending},
+      else: {:error, :not_found}
+  end
+
+  @doc """
+  Marks `superseded` the pending requests of one subject that a change left
+  behind, in one statement, each with a `:supersede` audit and notice.
+  Answers the requests it moved.
+
+  `content_hash` is the subject's hash now. `mode`:
+
+    * `:all` - every pending request (the subject was withdrawn or
+      redrafted);
+    * `:stale` - those whose `content_sha256` differs from `content_hash`;
+    * `{:filled, roles, except_id}` - the stale ones, and every pending
+      request for one of `roles` (a line just filled, with any role that
+      excludes it), except the request `except_id` (nil for none) whose own
+      signature filled it.
+
+  Call it inside the transaction that changed the subject, after the
+  host's subject lock, so a send racing the change sees one or the other.
+  """
+  @spec supersede(
+          Config.t(),
+          subject_ref(),
+          String.t(),
+          :all | :stale | {:filled, [String.t()], Ecto.UUID.t() | nil}
+        ) ::
+          {:ok, [Request.t()]}
+  def supersede(%Config{} = config, subject_ref, content_hash, mode)
+      when is_binary(content_hash) do
+    now = config.host.now()
+
+    query =
+      from(r in Request,
+        where:
+          r.subject_type == ^subject_ref.subject_type and
+            r.subject_id == ^subject_ref.subject_id and r.status == ^:pending,
+        select: r
+      )
+      |> where_scope(Map.get(subject_ref, :scope_id))
+      |> supersede_mode(content_hash, mode)
+
+    {_count, superseded} =
+      config.repo.update_all(query,
+        set: [status: :superseded, last_token_ciphertext: nil, updated_at: now]
+      )
+
+    Enum.each(superseded, fn request ->
+      :ok = config.host.audit(:supersede, request, %{})
+      :ok = config.host.notify(:supersede, request)
+    end)
+
+    {:ok, superseded}
+  end
+
+  defp where_scope(query, nil), do: where(query, [r], is_nil(r.scope_id))
+  defp where_scope(query, scope_id), do: where(query, [r], r.scope_id == ^scope_id)
+
+  defp supersede_mode(query, _hash, :all), do: query
+  defp supersede_mode(query, hash, :stale), do: where(query, [r], r.content_sha256 != ^hash)
+
+  defp supersede_mode(query, hash, {:filled, roles, nil}) when is_list(roles),
+    do: where(query, [r], r.content_sha256 != ^hash or r.role in ^roles)
+
+  defp supersede_mode(query, hash, {:filled, roles, except_id}) when is_list(roles),
+    do: where(query, [r], (r.content_sha256 != ^hash or r.role in ^roles) and r.id != ^except_id)
+
+  @doc """
+  The request a link token names, read without side effects; `nil` for a
+  malformed or unknown token, or one a resend replaced.
+  """
+  @spec get_by_token(Config.t(), String.t()) :: Request.t() | nil
+  def get_by_token(%Config{} = config, token) do
+    if Token.valid_format?(token),
+      do: config.repo.get_by(Request, token_hash: Token.hash(token)),
+      else: nil
+  end
+
+  @doc """
+  The requests of one subject, newest first. Options `:limit` (default 20,
+  at most 100) and `:offset` (default 0).
+  """
+  @spec list(Config.t(), subject_ref(), keyword()) :: [Request.t()]
+  def list(%Config{} = config, subject_ref, opts \\ []) do
+    limit = opts |> Keyword.get(:limit, 20) |> max(1) |> min(100)
+    offset = opts |> Keyword.get(:offset, 0) |> max(0)
+
+    subject_ref
+    |> subject_query()
+    |> order_by([r], desc: r.inserted_at, desc: r.id)
+    |> limit(^limit)
+    |> offset(^offset)
+    |> config.repo.all()
+  end
+
+  @doc "How many requests one subject has, for paging `list/3`."
+  @spec count(Config.t(), subject_ref()) :: non_neg_integer()
+  def count(%Config{} = config, subject_ref),
+    do: subject_ref |> subject_query() |> config.repo.aggregate(:count)
+
+  defp subject_query(subject_ref) do
+    from(r in Request,
+      where:
+        r.subject_type == ^subject_ref.subject_type and r.subject_id == ^subject_ref.subject_id
+    )
+    |> where_scope(Map.get(subject_ref, :scope_id))
+  end
+
+  # A host hook from `opts`, called with `args`; an absent hook passes.
+  defp run_hook(opts, key, args) when is_list(args) do
+    case Keyword.fetch(opts, key) do
+      :error -> :ok
+      {:ok, fun} when is_function(fun, length(args)) -> apply(fun, args)
     end
   end
 
