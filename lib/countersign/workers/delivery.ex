@@ -18,7 +18,9 @@ defmodule Countersign.Workers.Delivery do
 
   When the job runs:
 
-    * a request that is gone or no longer pending sends nothing and
+    * a request that is gone, no longer pending, past its `expires_at`, or
+      resent since the job was written (its `send_count` moved on) sends
+      nothing and
       completes;
     * while `c:Countersign.Host.enabled?/1` answers false for the request's
       scope, it sends nothing and snoozes an hour, so neither a first
@@ -83,11 +85,20 @@ defmodule Countersign.Workers.Delivery do
   @spec perform(Config.t(), Oban.Job.t()) ::
           :ok | {:error, :retry} | {:snooze, pos_integer()} | {:cancel, term()}
   def perform(%Config{} = config, %Oban.Job{args: args} = job) do
-    case fetch(config, args) do
-      %Request{status: :pending} = request -> deliver_enabled(config, request, args, job)
-      _gone_or_finished -> :ok
+    with %Request{} = request <- fetch(config, args),
+         true <- current?(request, args),
+         true <- Request.live?(request, config.host.now()) do
+      deliver_enabled(config, request, args, job)
+    else
+      _gone_finished_superseded_or_expired -> :ok
     end
   end
+
+  # A job written before a resend belongs to a send that is over: the resend
+  # wrote its own job, so the older one drops itself rather than deliver the
+  # new link again or fail the new send on its last attempt.
+  defp current?(%Request{send_count: count}, %{"send_count" => count}), do: true
+  defp current?(_request, _args), do: false
 
   defp deliver_enabled(config, request, args, job) do
     if config.host.enabled?(request.scope_id),

@@ -1,7 +1,7 @@
 defmodule Countersign.Workers.Daily do
   @moduledoc """
-  The Oban worker that runs the daily sweep (`Countersign.Sweep`): one
-  reminder for each request due one, then expiry.
+  The Oban worker that runs the daily sweep (`Countersign.Sweep`): expiry,
+  then one reminder for each request due one.
 
       defmodule MyApp.Signing.DailyWorker do
         use Countersign.Workers.Daily, delivery: MyApp.Signing.DeliveryWorker
@@ -59,15 +59,16 @@ defmodule Countersign.Workers.Daily do
   end
 
   @doc """
-  Runs the sweep with `config`: reminders through `enqueue`, then expiry.
+  Runs the sweep with `config`: expiry first, so a reminder whose enqueue
+  fails can never hold back a link's end, then reminders through `enqueue`.
   Answers how many requests it reminded and expired.
   """
   @spec run(Config.t(), (Countersign.Request.t() -> :ok), map()) ::
           {:ok, %{reminded: non_neg_integer(), expired: non_neg_integer()}}
   def run(%Config{} = config, enqueue, args \\ %{}) when is_function(enqueue, 1) do
     now = now(config, args)
-    reminded = Sweep.remind(config, now, enqueue)
     expired = Sweep.expire(config, now)
+    reminded = Sweep.remind(config, now, enqueue)
     {:ok, %{reminded: reminded, expired: expired}}
   end
 

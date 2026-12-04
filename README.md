@@ -13,9 +13,9 @@ Postgres, and talks to the outside world only through three behaviours you
 implement.
 
 > **Status: 0.1.0-dev.** The data model, the behaviours and the core path
-> (send, open, code, consent, sign) and the sender's side (resend, revoke,
-> supersede) are in place. Decline, reminders,
-> expiry, the signing LiveView, the signing certificate and the PDF seal land
+> (send, open, code, consent, sign), the sender's side (resend, revoke,
+> supersede), and delivery with the daily reminder and expiry are in place.
+> Decline, the signing LiveView, the signing certificate and the PDF seal land
 > in the 0.x releases that follow; see [CHANGELOG.md](CHANGELOG.md).
 > Breaking changes are allowed in 0.x and are recorded there.
 

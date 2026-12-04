@@ -117,6 +117,22 @@ defmodule Countersign.SweepTest do
       assert {:ok, %{expired: 1}} = run(ctx.config, %{"now" => later})
     end
 
+    test "expiry runs before reminders, so a failing enqueue cannot hold it back", ctx do
+      {:ok, [due]} =
+        Requests.send(
+          ctx.config,
+          %{scope_id: ctx.scope_id, subject_type: "agreement", subject_id: "a-1"},
+          [%{@recipient | role: "witness"}]
+        )
+
+      sent_days_ago(due, 4)
+      past = DateTime.add(DateTime.utc_now(), -1, :minute)
+      Repo.update_all(from(r in Request, where: r.id == ^ctx.request.id), set: [expires_at: past])
+
+      assert_raise ArgumentError, fn -> Daily.run(ctx.config, fn _ -> {:error, :down} end) end
+      assert reload(ctx.request).status == :expired
+    end
+
     test "a request not yet at its expiry stays pending", ctx do
       assert {:ok, %{expired: 0}} = run(ctx.config)
       assert reload(ctx.request).status == :pending

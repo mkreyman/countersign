@@ -32,4 +32,15 @@ allowed in 0.x and are marked **Breaking**.
   `notify_superseded/2`);
   `get_by_token/2`, `list/3` and `count/2`. The host event set gains
   `:resend`.
+- `Countersign.Workers.Delivery` and `Countersign.Workers.Daily`, Oban
+  workers a host `use`s. A delivery job carries the request id, scope and
+  `send_count` (no token), drops itself once the request is resent, ended or
+  past `expires_at`, snoozes while the scope is switched off, and fails the
+  request on its last attempt. The daily job runs `Countersign.Sweep`:
+  expiry, then one reminder per request, paged per scope.
+- `Requests.fail/3` is public.
+
+### Changed
+
+- `Host.reminder_days/1` may answer `0`, which sends no reminder.
 - The demo app in `examples/demo`.

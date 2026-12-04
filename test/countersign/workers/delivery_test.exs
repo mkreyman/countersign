@@ -1,6 +1,8 @@
 defmodule Countersign.Workers.DeliveryTest do
   use Countersign.DataCase, async: true
 
+  import Ecto.Query, only: [where: 2]
+
   alias Countersign.Request
   alias Countersign.Requests
 
@@ -75,6 +77,26 @@ defmodule Countersign.Workers.DeliveryTest do
     assert :ok = Worker.perform(other)
 
     {:ok, _} = Requests.revoke(ctx.config, ctx.request.id, "Wrong address")
+    assert :ok = Worker.perform(job(ctx.request))
+    assert links(ctx.scope_id) == []
+  end
+
+  test "a job written before a resend drops itself, even on its last attempt", ctx do
+    TestHost.set_delivery_result(ctx.scope_id, {:error, :retry})
+    stale = job(ctx.request, attempt: 5)
+    stale_reminder = job(ctx.request, reminder: true)
+    {:ok, _resent} = Requests.resend(ctx.config, ctx.request.id)
+
+    assert :ok = Worker.perform(stale)
+    assert :ok = Worker.perform(stale_reminder)
+    assert links(ctx.scope_id) == []
+    assert reload(ctx.request).status == :pending
+  end
+
+  test "a request past its expiry, not yet swept, sends nothing", ctx do
+    past = DateTime.add(DateTime.utc_now(), -1, :minute)
+    Repo.update_all(where(Request, id: ^ctx.request.id), set: [expires_at: past])
+
     assert :ok = Worker.perform(job(ctx.request))
     assert links(ctx.scope_id) == []
   end
