@@ -54,10 +54,34 @@ allowed in 0.x and are marked **Breaking**.
   config's `:code_worker`: `request_code/2` then queues the code's delivery
   in the transaction that wrote it, and `Requests.deliver_code/3` sends it.
 - `Requests.code_attempts_left/2`.
+- The signing page: `Countersign.Web.SigningLive` at `<sign_path>/:token/review`
+  (consent to the disclosure, the document, a drawn or typed signature,
+  decline, sign on paper instead, the signed page with its copy), and
+  `Countersign.Web.DocumentController`'s `<sign_path>/:token/document` and
+  `<sign_path>/:token/copy` PDFs (each render a `:view` audit naming its
+  purpose), all behind `Countersign.Web.Admit`, a
+  gate on the session's verified code (30 minutes), the scope's switch and
+  the request's state. `countersign_routes/2` mounts them, the LiveView in
+  `live_session :countersign`.
+- `Countersign.Disclosure`, the default consumer disclosure, and the
+  config's `:signature_pad` (`{module, function}`), the function component
+  a host renders to capture a drawn signature.
+- `Requests.decline/4` (`:declined` or `:paper_requested`, a reason of at
+  most 1000 characters; like `sign/3` it needs the URL's `:token` and a
+  switched-on scope), `Requests.review/2` (the subject, checked against
+  the request, or the request superseded) and `Requests.copy_subject/2`.
 - The demo app in `examples/demo`.
 
 ### Changed
 
+- **Breaking:** `Requests.sign/3` takes `:token`, the token of the URL the
+  signing page was opened on, and signs only when it hashes to the row's
+  `token_hash`; it signs nothing while the scope is switched off
+  (`{:error, :disabled}`, the request stays pending); a subject no longer
+  found or signable supersedes the request, and so does a role already signed
+  (`{:error, :already_signed}`), which used to roll back.
+- `Config`'s `:disclosure` defaults to `Countersign.Disclosure.default/0`;
+  `nil` still turns consent off.
 - `Host.reminder_days/1` may answer `0`, which sends no reminder.
 - `Requests.open/2` looks the token up whatever its shape, so a malformed
   token costs the same as an unknown one.

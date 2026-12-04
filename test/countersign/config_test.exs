@@ -21,7 +21,10 @@ defmodule Countersign.ConfigTest do
   end
 
   test "builds a config and trims the base URL" do
-    assert %Config{base_url: "https://sign.example.test", disclosure: nil} = Config.new!(valid())
+    assert %Config{base_url: "https://sign.example.test", disclosure: disclosure} =
+             Config.new!(valid())
+
+    assert disclosure == Countersign.Disclosure.default()
     assert %Config{} = Config.new!(Map.new(valid()))
   end
 

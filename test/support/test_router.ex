@@ -15,5 +15,21 @@ end
 
 defmodule Countersign.Test.SigningConfig do
   @moduledoc "The config the test router's link pages use."
-  def config, do: Countersign.TestHost.config(session_key: "remote_signing")
+  def config,
+    do:
+      Countersign.TestHost.config(
+        session_key: "remote_signing",
+        signature_pad: {Countersign.Test.Pad, :pad}
+      )
+end
+
+defmodule Countersign.Test.Pad do
+  @moduledoc "A signature pad stand-in: the markup a host's hook would drive."
+  use Phoenix.Component
+
+  def pad(assigns) do
+    ~H"""
+    <div id={@id} phx-hook="TestPad" phx-update="ignore" data-role={@role}></div>
+    """
+  end
 end

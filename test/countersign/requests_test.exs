@@ -61,7 +61,8 @@ defmodule Countersign.RequestsTest do
         signer_name: "Mary Smith",
         method: :typed,
         ip_address: "203.0.113.9",
-        user_agent: "TestBrowser/1"
+        user_agent: "TestBrowser/1",
+        token: token
       }
 
       assert {:ok, signed} = Requests.sign(config, consented, input)
@@ -179,7 +180,7 @@ defmodule Countersign.RequestsTest do
 
     test "refuses before consent", %{config: config, request: request} do
       assert {:error, :not_consented} =
-               Requests.sign(config, request, %{signer_name: "M", method: :typed})
+               Requests.sign(config, request, typed(config, request))
     end
 
     test "supersedes the request when the subject changed since the send", ctx do
@@ -188,7 +189,7 @@ defmodule Countersign.RequestsTest do
       TestHost.put_subject(scope_id, "agreement", "a-1", hash: TestHost.hash("v2"))
 
       assert {:error, :changed} =
-               Requests.sign(config, request, %{signer_name: "M", method: :typed})
+               Requests.sign(config, request, typed(config, request))
 
       assert %Request{status: :superseded} = Repo.get!(Request, request.id)
       assert TestHost.recorded(scope_id, :signatures) == []
@@ -196,16 +197,16 @@ defmodule Countersign.RequestsTest do
       assert [{:supersede, _}] = TestHost.recorded(scope_id, :notifications)
     end
 
-    test "rolls back when the line is already signed", ctx do
+    test "supersedes the request when the line is already signed", ctx do
       %{config: config, scope_id: scope_id, request: request, ref: ref} = ctx
       {:ok, request} = Requests.consent(config, request, %{})
 
       TestHost.put_signature(scope_id, {ref.subject_type, ref.subject_id, "client"})
 
       assert {:error, :already_signed} =
-               Requests.sign(config, request, %{signer_name: "M", method: :typed})
+               Requests.sign(config, request, typed(config, request))
 
-      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+      assert %Request{status: :superseded} = Repo.get!(Request, request.id)
     end
   end
 
@@ -277,7 +278,7 @@ defmodule Countersign.RequestsTest do
       assert {:error, :not_verified} = Requests.consent(config, request, %{})
 
       assert {:error, :not_verified} =
-               Requests.sign(config, consented, %{signer_name: "M", method: :typed})
+               Requests.sign(config, consented, typed(config, consented))
     end
 
     test "consent re-reads the row, so a request superseded since it was loaded is refused",
@@ -285,7 +286,7 @@ defmodule Countersign.RequestsTest do
       %{config: config, scope_id: scope_id, request: request} = ctx
       {:ok, consented} = Requests.consent(config, request, %{})
       TestHost.put_subject(scope_id, "agreement", "a-1", hash: TestHost.hash("v2"))
-      {:error, :changed} = Requests.sign(config, consented, %{signer_name: "M", method: :typed})
+      {:error, :changed} = Requests.sign(config, consented, typed(config, consented))
 
       assert {:error, :unusable} = Requests.consent(config, request, %{})
       assert %Request{status: :superseded} = Repo.get!(Request, request.id)
@@ -310,5 +311,187 @@ defmodule Countersign.RequestsTest do
 
     assert {:error, :no_disclosure} =
              Requests.consent(TestHost.config(disclosure: nil), request, %{})
+  end
+
+  describe "sign/3's own checks" do
+    setup %{config: config, scope_id: scope_id, ref: ref} do
+      {:ok, [request]} = Requests.send(config, ref, [@recipient])
+      :ok = Requests.request_code(config, request)
+
+      {:ok, request} =
+        Requests.verify_code(config, request, TestHost.last_code(scope_id, request.id))
+
+      {:ok, request} = Requests.consent(config, request, %{})
+      %{request: request}
+    end
+
+    test "a token other than the row's signs nothing", %{config: config, request: request} do
+      {other_token, _hash} = Countersign.Token.generate()
+      input = %{signer_name: "M", method: :typed, token: other_token}
+
+      assert {:error, :unusable} = Requests.sign(config, request, input)
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+    end
+
+    test "while the scope is switched off nothing is signed and the request stays pending",
+         ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      TestHost.set_enabled(scope_id, false)
+
+      assert {:error, :disabled} = Requests.sign(config, request, typed(config, request))
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+      assert TestHost.recorded(scope_id, :signatures) == []
+    end
+
+    test "a subject no longer signable supersedes the request", ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      TestHost.put_subject(scope_id, "agreement", "a-1", signable: false)
+
+      assert {:error, :changed} = Requests.sign(config, request, typed(config, request))
+      assert %Request{status: :superseded} = Repo.get!(Request, request.id)
+    end
+  end
+
+  describe "decline/4" do
+    setup %{config: config, scope_id: scope_id, ref: ref} do
+      {:ok, [request]} = Requests.send(config, ref, [@recipient])
+      :ok = Requests.request_code(config, request)
+
+      {:ok, request} =
+        Requests.verify_code(config, request, TestHost.last_code(scope_id, request.id))
+
+      %{request: request}
+    end
+
+    test "ends the request with its kind and reason, audits and notifies", ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+
+      assert {:ok, declined} =
+               Requests.decline(config, request, :declined, %{
+                 token: token(config, request),
+                 reason: "  Not my plan.  ",
+                 ip_address: "203.0.113.9"
+               })
+
+      assert declined.status == :declined
+      assert declined.decline_kind == :declined
+      assert declined.decline_reason == "Not my plan."
+      assert declined.declined_at
+      assert is_nil(declined.last_token_ciphertext)
+
+      assert {:decline, _, %{ip_address: "203.0.113.9"}} =
+               List.last(TestHost.recorded(scope_id, :audits))
+
+      assert [{:decline, _}] = TestHost.recorded(scope_id, :notifications)
+    end
+
+    test "a paper request keeps no reason", %{config: config, request: request} do
+      assert {:ok, declined} =
+               Requests.decline(config, request, :paper_requested, %{
+                 token: token(config, request),
+                 reason: " "
+               })
+
+      assert declined.decline_kind == :paper_requested
+      assert is_nil(declined.decline_reason)
+    end
+
+    test "refuses a reason over 1000 characters and an unverified request", ctx do
+      %{config: config, ref: ref, request: request} = ctx
+
+      assert {:error, :reason_too_long} =
+               Requests.decline(config, request, :declined, %{
+                 token: token(config, request),
+                 reason: String.duplicate("x", 1001)
+               })
+
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+
+      {:ok, [other]} =
+        Requests.send(config, %{ref | subject_id: "a-1"}, [%{@recipient | role: "witness"}])
+
+      assert {:error, :not_verified} =
+               Requests.decline(config, other, :declined, %{token: token(config, other)})
+    end
+
+    test "a token other than the row's declines nothing", %{config: config, request: request} do
+      {other_token, _hash} = Countersign.Token.generate()
+
+      assert {:error, :unusable} =
+               Requests.decline(config, request, :paper_requested, %{token: other_token})
+
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+    end
+
+    test "while the scope is switched off nothing is declined and nobody is told", ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      TestHost.set_enabled(scope_id, false)
+
+      assert {:error, :disabled} =
+               Requests.decline(config, request, :declined, %{token: token(config, request)})
+
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+      assert TestHost.recorded(scope_id, :notifications) == []
+    end
+
+    test "a declined request can no longer be signed or declined", ctx do
+      %{config: config, request: request} = ctx
+      token = token(config, request)
+      {:ok, _} = Requests.decline(config, request, :declined, %{token: token})
+
+      assert {:error, :unusable} =
+               Requests.decline(config, request, :paper_requested, %{token: token})
+
+      assert {:error, :unusable} = Requests.consent(config, request, %{})
+    end
+  end
+
+  describe "review/2 and copy_subject/2" do
+    setup %{config: config, scope_id: scope_id, ref: ref} do
+      {:ok, [request]} = Requests.send(config, ref, [@recipient])
+      :ok = Requests.request_code(config, request)
+
+      {:ok, request} =
+        Requests.verify_code(config, request, TestHost.last_code(scope_id, request.id))
+
+      %{request: request}
+    end
+
+    test "answers the subject while it is the one that was sent", ctx do
+      %{config: config, request: request, subject: subject} = ctx
+      assert {:ok, ^subject} = Requests.review(config, request)
+      assert %Request{status: :pending} = Repo.get!(Request, request.id)
+    end
+
+    test "supersedes a request whose subject changed or was voided", ctx do
+      %{config: config, scope_id: scope_id, request: request} = ctx
+      TestHost.put_subject(scope_id, "agreement", "a-1", signable: false)
+
+      assert {:error, :changed} = Requests.review(config, request)
+      assert %Request{status: :superseded} = Repo.get!(Request, request.id)
+      assert [{:supersede, _}] = TestHost.recorded(scope_id, :notifications)
+      assert {:error, :unusable} = Requests.review(config, request)
+    end
+
+    test "the copy opens only for a signed request inside its window", ctx do
+      %{config: config, request: request, subject: subject} = ctx
+      assert {:error, :unusable} = Requests.copy_subject(config, request)
+
+      {:ok, consented} = Requests.consent(config, request, %{})
+      {:ok, signed} = Requests.sign(config, consented, typed(config, consented))
+      assert {:ok, ^subject} = Requests.copy_subject(config, signed)
+
+      old = %{signed | signed_at: DateTime.add(DateTime.utc_now(), -31, :day)}
+      assert {:error, :unusable} = Requests.copy_subject(config, old)
+    end
+  end
+
+  # A typed signature, carrying the token the request's link was sent with.
+  defp typed(config, request),
+    do: %{signer_name: "M", method: :typed, token: token(config, request)}
+
+  defp token(config, request) do
+    {:ok, url} = Requests.link_url(config, Repo.get!(Request, request.id))
+    url |> String.split("/") |> List.last()
   end
 end

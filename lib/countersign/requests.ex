@@ -678,37 +678,42 @@ defmodule Countersign.Requests do
   against, then `c:Countersign.Signable.record_signature/4`, and finally the
   request marked `signed` with the returned `signature_ref`.
 
-  A changed subject (by hash, or `{:error, :changed}` from the host) marks
-  the request `superseded`, audits and notifies `:supersede`, and answers
-  `{:error, :changed}`;
-  `{:error, :already_signed}` and any other host error roll back.
+  `input` carries `:token`, the token in the URL the signing page was opened
+  on: the locked row's `token_hash` must be its hash, so a page opened on a
+  link that a resend has since replaced signs nothing (`{:error, :unusable}`).
+  While the scope is switched off (`c:Countersign.Host.enabled?/1`) nothing
+  is signed, the request stays pending, and the answer is
+  `{:error, :disabled}`.
+
+  A changed subject (by hash, `{:error, :changed}` from the host, or a
+  subject no longer found or signable) marks the request `superseded`,
+  audits and notifies `:supersede`, and answers `{:error, :changed}`; a
+  role whose line is already signed (`{:error, :already_signed}` from the
+  host) supersedes it the same way and answers `{:error, :already_signed}`.
+  Any other host error rolls back.
   """
   @spec sign(Config.t(), Request.t(), Countersign.Signable.input() | map()) ::
           {:ok, Request.t()} | {:error, term()}
-  def sign(%Config{} = config, %Request{} = request, input) when is_map(input) do
+  def sign(%Config{} = config, %Request{} = request, %{token: token} = input)
+      when is_binary(token) do
     meta = Map.take(input, [:ip_address, :user_agent])
-    signature_input = Map.drop(input, [:ip_address, :user_agent])
+    signature_input = Map.drop(input, [:ip_address, :user_agent, :token])
 
     result =
       transaction(config, fn ->
-        :ok =
-          config.host.lock_subject(
-            config.repo,
-            request.scope_id,
-            request.subject_type,
-            request.subject_id
-          )
+        :ok = lock_subject(config, request)
 
         with {:ok, locked} <- lock_request(config, request.id, :sign),
-             {:ok, subject} <- fetch_signable(config, locked) do
-          record(config, locked, subject, signature_input, meta)
+             :ok <- same_token(locked, token),
+             :ok <- enabled(config, locked) do
+          sign_locked(config, locked, signature_input, meta)
         end
       end)
 
     case result do
-      {:ok, {:superseded, superseded}} ->
+      {:ok, {:superseded, superseded, reason}} ->
         :ok = config.host.notify(:supersede, superseded)
-        {:error, :changed}
+        {:error, reason}
 
       {:ok, signed} ->
         :ok = config.host.notify(:sign, signed)
@@ -716,6 +721,123 @@ defmodule Countersign.Requests do
 
       error ->
         error
+    end
+  end
+
+  @decline_reason_max 1000
+
+  @doc """
+  Ends the request without a signature: `kind` `:declined` (the signer
+  refuses) or `:paper_requested` (the signer wants to sign on paper).
+
+  `meta[:token]` is the token in the URL the page was opened on. The same
+  checks as `sign/3` hold: in one transaction the request row is locked
+  `FOR UPDATE` and re-checked (live, its code verified within
+  `verification_seconds/0`), the token must hash to its `token_hash` (else
+  `{:error, :unusable}`), and the scope must be switched on (else
+  `{:error, :disabled}`, the request stays pending). The row is then marked
+  `declined` with `declined_at`, `decline_kind` and the optional
+  `meta[:reason]` (at most #{@decline_reason_max} characters, else
+  `{:error, :reason_too_long}`), and its token is dropped. Audits and
+  notifies `:decline`.
+  """
+  @spec decline(Config.t(), Request.t(), :declined | :paper_requested, map()) ::
+          {:ok, Request.t()} | {:error, term()}
+  def decline(%Config{} = config, %Request{id: id}, kind, %{token: token} = meta)
+      when kind in [:declined, :paper_requested] and is_binary(token) do
+    reason = meta |> Map.get(:reason) |> blank_to_nil()
+    audit_meta = Map.take(meta, [:ip_address, :user_agent])
+
+    with :ok <- reason_fits(reason),
+         {:ok, declined} <-
+           transaction(config, fn ->
+             decline_locked(config, id, token, kind, reason, audit_meta)
+           end) do
+      :ok = config.host.notify(:decline, declined)
+      {:ok, declined}
+    end
+  end
+
+  defp reason_fits(nil), do: :ok
+
+  defp reason_fits(reason) do
+    if String.length(reason) > @decline_reason_max, do: {:error, :reason_too_long}, else: :ok
+  end
+
+  defp decline_locked(config, id, token, kind, reason, audit_meta) do
+    with {:ok, locked} <- lock_request(config, id, :decline),
+         :ok <- same_token(locked, token),
+         :ok <- enabled(config, locked) do
+      declined =
+        locked
+        |> change(
+          status: :declined,
+          declined_at: config.host.now(),
+          decline_kind: kind,
+          decline_reason: reason,
+          last_token_ciphertext: nil
+        )
+        |> config.repo.update!()
+
+      :ok = config.host.audit(:decline, declined, audit_meta)
+      {:ok, declined}
+    end
+  end
+
+  defp blank_to_nil(nil), do: nil
+
+  defp blank_to_nil(text) when is_binary(text) do
+    case String.trim(text) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  @doc """
+  The subject a live request's signer is about to read, checked against the
+  request: under the host's subject lock and the request row locked
+  `FOR UPDATE`, the subject must still be found, signable and hash to the
+  request's `content_sha256`. Otherwise the request is superseded (audited
+  and notified `:supersede`) and the answer is `{:error, :changed}`. A
+  request no longer live answers `{:error, :unusable}`.
+  """
+  @spec review(Config.t(), Request.t()) ::
+          {:ok, Countersign.Signable.subject()} | {:error, :changed | :unusable | :not_found}
+  def review(%Config{} = config, %Request{} = request) do
+    result =
+      transaction(config, fn ->
+        :ok = lock_subject(config, request)
+
+        with {:ok, locked} <- lock_request(config, request.id, :review) do
+          review_locked(config, locked)
+        end
+      end)
+
+    case result do
+      {:ok, {:current, subject}} ->
+        {:ok, subject}
+
+      {:ok, {:superseded, superseded, reason}} ->
+        :ok = config.host.notify(:supersede, superseded)
+        {:error, reason}
+
+      error ->
+        error
+    end
+  end
+
+  @doc """
+  The subject of a signed request still inside its copy window
+  (`Countersign.Request.copyable?/2`), as it stands now, for the signer's
+  copy. Answers `{:error, :unusable}` outside the window.
+  """
+  @spec copy_subject(Config.t(), Request.t()) ::
+          {:ok, Countersign.Signable.subject()} | {:error, :unusable | :not_found}
+  def copy_subject(%Config{} = config, %Request{} = request) do
+    if Request.copyable?(request, config.host.now()) do
+      config.signable.fetch(request.scope_id, request.subject_type, request.subject_id)
+    else
+      {:error, :unusable}
     end
   end
 
@@ -1006,15 +1128,55 @@ defmodule Countersign.Requests do
           :ok = config.host.audit(:sign, signed, meta)
           {:ok, signed}
 
-        {:error, :changed} ->
-          {:ok, {:superseded, supersede!(config, request, meta)}}
+        {:error, reason} when reason in [:changed, :already_signed] ->
+          {:ok, {:superseded, supersede!(config, request, meta), reason}}
 
         {:error, reason} ->
           {:error, reason}
       end
     else
-      {:ok, {:superseded, supersede!(config, request, meta)}}
+      {:ok, {:superseded, supersede!(config, request, meta), :changed}}
     end
+  end
+
+  # The locked request signed, or superseded when its subject is gone or no
+  # longer signable.
+  defp sign_locked(config, locked, input, meta) do
+    case fetch_signable(config, locked) do
+      {:ok, subject} -> record(config, locked, subject, input, meta)
+      {:error, _gone} -> {:ok, {:superseded, supersede!(config, locked, meta), :changed}}
+    end
+  end
+
+  # The locked request's subject while it is the one that was sent; else the
+  # request superseded.
+  defp review_locked(config, locked) do
+    with {:ok, subject} <- fetch_signable(config, locked),
+         true <- config.signable.content_hash(subject) == locked.content_sha256 do
+      {:ok, {:current, subject}}
+    else
+      _changed -> {:ok, {:superseded, supersede!(config, locked, %{}), :changed}}
+    end
+  end
+
+  defp lock_subject(config, request) do
+    config.host.lock_subject(
+      config.repo,
+      request.scope_id,
+      request.subject_type,
+      request.subject_id
+    )
+  end
+
+  # The URL's token against the locked row's hash, compared in constant time.
+  defp same_token(%Request{token_hash: hash}, token) when is_binary(hash) do
+    if Plug.Crypto.secure_compare(Token.hash(token), hash), do: :ok, else: {:error, :unusable}
+  end
+
+  defp same_token(%Request{}, _token), do: {:error, :unusable}
+
+  defp enabled(config, %Request{scope_id: scope_id}) do
+    if config.host.enabled?(scope_id), do: :ok, else: {:error, :disabled}
   end
 
   defp mark_signed(config, request, signature_ref, meta) do

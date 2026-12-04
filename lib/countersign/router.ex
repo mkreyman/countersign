@@ -14,13 +14,21 @@ defmodule Countersign.Router do
 
     * `GET <path>/:token`, the landing page (`Countersign.Web.LinkController`);
     * `POST <path>/:token/code`, which sends a code;
-    * `POST <path>/:token/verify`, which checks it.
+    * `POST <path>/:token/verify`, which checks it;
+    * `GET <path>/:token/review`, the signing page (`Countersign.Web.SigningLive`,
+      in `live_session :countersign`);
+    * `GET <path>/:token/document` and `GET <path>/:token/copy`, the PDFs
+      (`Countersign.Web.DocumentController`).
 
-  The two POST routes carry the code in their body and are declared with
-  `log: false`, so no host request-logs them. The token is in every path:
-  keep these paths out of the host's request log as well, and send
-  `Referrer-Policy: no-referrer` and `Cache-Control: no-store` from the
-  pipeline.
+  The last three are behind `Countersign.Web.Admit`, which needs the
+  session's verified code. The two POST routes carry the code in their body
+  and are declared with `log: false`, so no host request-logs them. The
+  token is in every path: keep these paths out of the host's request log as
+  well, and send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`
+  from the pipeline. The host's LiveView socket must offer the
+  `:peer_data` and `:user_agent` connect info, which the signature records.
+  A router mounts the signing page once: a second `countersign_routes` in
+  the same router repeats the `:countersign` live_session.
 
   `path` must equal the config's `:sign_path`, which builds the links and the
   page's redirects.
@@ -41,6 +49,16 @@ defmodule Countersign.Router do
         post "/:token/verify", Countersign.Web.LinkController, :verify,
           private: private,
           log: false
+
+        get "/:token/document", Countersign.Web.DocumentController, :document, private: private
+        get "/:token/copy", Countersign.Web.DocumentController, :copy, private: private
+
+        import Phoenix.LiveView.Router, only: [live_session: 3, live: 3]
+
+        live_session :countersign,
+          on_mount: [{Countersign.Web.Admit, {config_module, :sign}}] do
+          live "/:token/review", Countersign.Web.SigningLive, :review
+        end
       end
     end
   end
