@@ -18,7 +18,8 @@ defmodule Countersign.Web.LinkController do
 
   Nothing on these pages names the record, the client or the signer. The
   host's pipeline supplies the root layout, the session, CSRF protection and
-  the headers.
+  the headers. While the scope is switched off (`c:Countersign.Host.enabled?/1`)
+  every route answers the dead link.
   """
   use Phoenix.Controller, formats: [:html]
 
@@ -53,6 +54,7 @@ defmodule Countersign.Web.LinkController do
         :ok -> render_code(conn, token, request, nil)
         {:error, :disabled} -> dead(conn, config, request)
         {:error, :unusable} -> dead(conn, config, request)
+        {:error, {:permanent, _reason}} -> dead(conn, config, request)
         {:error, reason} -> render_landing(conn, token, request, refusal(config, request, reason))
       end
     end)
@@ -61,7 +63,7 @@ defmodule Countersign.Web.LinkController do
   @doc false
   def verify(conn, %{"token" => token} = params) do
     config = conn.assigns.countersign_config
-    code = params |> get_in(["code", "code"]) |> to_string() |> String.trim()
+    code = submitted_code(params)
 
     with_request(conn, token, fn request ->
       case Requests.verify_code(config, request, code) do
@@ -97,6 +99,11 @@ defmodule Countersign.Web.LinkController do
 
   defp next_path(%Config{sign_path: path}, token, %Request{}), do: "#{path}/#{token}/review"
 
+  # The form posts `code[code]`; anything else (a flat field, a list) is a
+  # wrong code, never a crash.
+  defp submitted_code(%{"code" => %{"code" => code}}) when is_binary(code), do: String.trim(code)
+  defp submitted_code(_params), do: ""
+
   defp wrong_code(1), do: "That code didn't match. Check it and try again. 1 try left."
   defp wrong_code(0), do: "That code didn't match. Ask for a new one."
   defp wrong_code(n), do: "That code didn't match. Check it and try again. #{n} tries left."
@@ -124,9 +131,17 @@ defmodule Countersign.Web.LinkController do
     config = conn.assigns.countersign_config
 
     case Requests.landing(config, token) do
-      {:ok, request} -> fun.(request)
-      {:error, :not_found} -> dead(conn, config, nil)
-      {:error, {:unusable, request}} -> dead(conn, config, request)
+      {:ok, request} ->
+        if(config.host.enabled?(request.scope_id),
+          do: fun.(request),
+          else: dead(conn, config, request)
+        )
+
+      {:error, :not_found} ->
+        dead(conn, config, nil)
+
+      {:error, {:unusable, request}} ->
+        dead(conn, config, request)
     end
   end
 

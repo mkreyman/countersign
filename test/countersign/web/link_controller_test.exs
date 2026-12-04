@@ -86,6 +86,20 @@ defmodule Countersign.Web.LinkControllerTest do
   end
 
   describe "asking for a code" do
+    test "while signing is switched off the landing is the dead link", ctx do
+      TestHost.set_enabled(ctx.scope_id, false)
+      body = html_response(call(:get, "/sign/#{ctx.token}"), 410)
+      assert body =~ "This link can't be used. Ask Test Agency to send a new one."
+    end
+
+    test "a permanent delivery failure shows the dead link, not a retry", ctx do
+      TestHost.set_delivery_result(ctx.scope_id, {:error, {:permanent, :bounce}})
+      body = html_response(call(:post, "/sign/#{ctx.token}/code"), 410)
+      assert body =~ "This link can't be used."
+      refute body =~ "Try again"
+      assert reload(ctx.request).status == :failed
+    end
+
     test "sends one and shows the code form", ctx do
       body = html_response(call(:post, "/sign/#{ctx.token}/code"), 200)
       assert body =~ ~s(id="signing-verify-form")
@@ -125,6 +139,27 @@ defmodule Countersign.Web.LinkControllerTest do
     setup ctx do
       call(:post, "/sign/#{ctx.token}/code")
       %{code: TestHost.last_code(ctx.scope_id, ctx.request.id)}
+    end
+
+    test "a code checked for the copy keeps the verified_at the signing rests on", ctx do
+      verified_at = ~U[2026-11-01 10:00:00.000000Z]
+
+      Repo.update_all(where(Request, id: ^ctx.request.id),
+        set: [status: :signed, signed_at: DateTime.utc_now(), verified_at: verified_at]
+      )
+
+      conn = call(:post, "/sign/#{ctx.token}/verify", %{"code" => %{"code" => ctx.code}})
+      assert redirected_to(conn) == "/sign/#{ctx.token}/copy"
+      assert reload(ctx.request).verified_at == verified_at
+    end
+
+    test "a code posted in any other shape is a wrong code, not a crash", ctx do
+      for params <- [%{"code" => ctx.code}, %{"code" => [ctx.code]}, %{}] do
+        body = html_response(call(:post, "/sign/#{ctx.token}/verify", params), 200)
+        assert body =~ "That code didn&#39;t match."
+      end
+
+      refute reload(ctx.request).verified_at
     end
 
     test "a match verifies, keeps the request in the session and goes to review", ctx do

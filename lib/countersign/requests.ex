@@ -544,13 +544,17 @@ defmodule Countersign.Requests do
   job's work): decrypts it and hands it to
   `c:Countersign.Delivery.deliver_code/2`. A code consumed or past its
   expiry, or a request the signer may no longer open, sends nothing and
-  answers `:ok`. A permanent failure fails a pending request (`fail/3`).
+  answers `:ok`, and so does a scope switched off since the code was asked
+  for (`c:Countersign.Host.enabled?/1`): the code lives 10 minutes, so it is
+  dropped rather than held. A permanent failure fails a pending request
+  (`fail/3`).
   """
   @spec deliver_code(Config.t(), Request.t(), Ecto.UUID.t()) :: :ok | {:error, term()}
   def deliver_code(%Config{} = config, %Request{} = request, code_id) do
     now = config.host.now()
 
     with true <- openable?(request, now),
+         true <- config.host.enabled?(request.scope_id),
          %Code{} = row <-
            config.repo.one(
              from(c in Code,
@@ -585,7 +589,8 @@ defmodule Countersign.Requests do
   The attempt is spent by a conditional UPDATE before Bcrypt runs, so a
   retried POST never earns an extra guess. On a match the code is consumed
   and `verified_at` is stamped. A signed request inside its copy window
-  verifies too, for the copy. Answers `{:ok, request}`,
+  verifies too, for the copy, and keeps its `verified_at`, the time the
+  signer proved the address before signing. Answers `{:ok, request}`,
   `{:error, :invalid_code}` or `{:error, :too_many_attempts}`.
   """
   @spec verify_code(Config.t(), Request.t(), String.t()) ::
@@ -598,8 +603,7 @@ defmodule Countersign.Requests do
          :ok <- spend_attempt(config, row),
          true <- Bcrypt.verify_pass(code, row.code_hash) || {:error, :invalid_code},
          {1, _} <- consume(config, row, now) do
-      request = change(request, verified_at: now) |> config.repo.update!()
-      {:ok, request}
+      {:ok, stamp_verified(config, request, now)}
     else
       :no_code ->
         Bcrypt.no_user_verify()
@@ -612,6 +616,14 @@ defmodule Countersign.Requests do
         error
     end
   end
+
+  # `verified_at` is the time the signer proved control of the address before
+  # signing, part of the signing evidence. A code checked for the copy of a
+  # signed request admits the signer to the copy and changes no evidence.
+  defp stamp_verified(_config, %Request{status: :signed} = request, _now), do: request
+
+  defp stamp_verified(config, request, now),
+    do: request |> change(verified_at: now) |> config.repo.update!()
 
   @doc """
   Records that the signer accepted the configured electronic-records

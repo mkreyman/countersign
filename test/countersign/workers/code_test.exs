@@ -65,7 +65,7 @@ defmodule Countersign.Workers.CodeTest do
     assert {:ok, _verified} = Requests.verify_code(ctx.config, ctx.request, code)
   end
 
-  test "a code used or expired before the job runs sends nothing", ctx do
+  test "a code expired before the job runs sends nothing", ctx do
     :ok = Requests.request_code(ctx.queued, ctx.request)
     [queued] = jobs()
     past = DateTime.add(DateTime.utc_now(), -1, :second)
@@ -73,6 +73,26 @@ defmodule Countersign.Workers.CodeTest do
 
     assert :ok = Worker.perform(job(queued))
     refute TestHost.last_code(ctx.scope_id, ctx.request.id)
+  end
+
+  test "a code already used before the job runs is not sent again", ctx do
+    :ok = Requests.request_code(ctx.queued, ctx.request)
+    [queued] = jobs()
+    now = DateTime.utc_now()
+    Repo.update_all(where(Code, signing_request_id: ^ctx.request.id), set: [consumed_at: now])
+
+    assert :ok = Worker.perform(job(queued))
+    refute TestHost.last_code(ctx.scope_id, ctx.request.id)
+  end
+
+  test "a scope switched off before the job runs sends nothing", ctx do
+    :ok = Requests.request_code(ctx.queued, ctx.request)
+    [queued] = jobs()
+    TestHost.set_enabled(ctx.scope_id, false)
+
+    assert :ok = Worker.perform(job(queued))
+    refute TestHost.last_code(ctx.scope_id, ctx.request.id)
+    assert Repo.get!(Request, ctx.request.id).status == :pending
   end
 
   test "a request revoked before the job runs sends nothing", ctx do
