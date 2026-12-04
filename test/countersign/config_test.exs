@@ -34,6 +34,18 @@ defmodule Countersign.ConfigTest do
     end
   end
 
+  test "defaults the session key, the code worker and the Oban name, and refuses an empty key" do
+    assert %Config{session_key: "countersign", code_worker: nil, oban: Oban} =
+             Config.new!(valid())
+
+    assert %Config{session_key: "remote_signing"} =
+             Config.new!(valid() ++ [session_key: "remote_signing"])
+
+    assert_raise ArgumentError, ~r/:session_key must be a non-empty string/, fn ->
+      Config.new!(valid() ++ [session_key: ""])
+    end
+  end
+
   test "names a missing key" do
     assert_raise ArgumentError, ~r/missing \[:delivery\]/, fn ->
       valid() |> Keyword.delete(:delivery) |> Config.new!()

@@ -39,8 +39,25 @@ allowed in 0.x and are marked **Breaking**.
   request on its last attempt. The daily job runs `Countersign.Sweep`:
   expiry, then one reminder per request, paged per scope.
 - `Requests.fail/3` is public.
+- The signer's first pages: `Countersign.Web.LinkController` (landing, code
+  request, code check) with its templates `Countersign.Web.LinkHTML`, mounted
+  by `Countersign.Router.countersign_routes/2`, which declares the two POST
+  routes that carry the code with `log: false`. A verified code puts the
+  request id and the time in the session under the config's new
+  `:session_key`.
+- `Requests.landing/2` opens a live request or a signed one still inside its
+  30-day copy window (`Request.copyable?/2`); `request_code/2` and
+  `verify_code/3` accept both. `request_code/2` now also refuses while the
+  scope is switched off (`:disabled`) and when the delivery says the address
+  can no longer be reached (`{:unreachable, reason}`).
+- `Countersign.Workers.Code`, an Oban worker a host `use`s and names as the
+  config's `:code_worker`: `request_code/2` then queues the code's delivery
+  in the transaction that wrote it, and `Requests.deliver_code/3` sends it.
+- `Requests.code_attempts_left/2`.
+- The demo app in `examples/demo`.
 
 ### Changed
 
 - `Host.reminder_days/1` may answer `0`, which sends no reminder.
-- The demo app in `examples/demo`.
+- `Requests.open/2` looks the token up whatever its shape, so a malformed
+  token costs the same as an unknown one.

@@ -1,0 +1,47 @@
+defmodule Countersign.Router do
+  @moduledoc """
+  Mounts the signer's link pages in a host's Phoenix router.
+
+      import Countersign.Router
+
+      scope "/" do
+        pipe_through :signing
+        countersign_routes "/sign", MyApp.Signing
+      end
+
+  `config_module` is a module with `config/0` answering the host's
+  `Countersign.Config`. The routes are:
+
+    * `GET <path>/:token`, the landing page (`Countersign.Web.LinkController`);
+    * `POST <path>/:token/code`, which sends a code;
+    * `POST <path>/:token/verify`, which checks it.
+
+  The two POST routes carry the code in their body and are declared with
+  `log: false`, so no host request-logs them. The token is in every path:
+  keep these paths out of the host's request log as well, and send
+  `Referrer-Policy: no-referrer` and `Cache-Control: no-store` from the
+  pipeline.
+
+  `path` must equal the config's `:sign_path`, which builds the links and the
+  page's redirects.
+  """
+
+  @doc "Declares the link routes under `path` for the config `config_module.config()`."
+  defmacro countersign_routes(path, config_module) do
+    quote bind_quoted: [path: path, config_module: config_module] do
+      scope path, alias: false do
+        private = %{countersign_config: config_module}
+
+        get "/:token", Countersign.Web.LinkController, :landing, private: private
+
+        post "/:token/code", Countersign.Web.LinkController, :code,
+          private: private,
+          log: false
+
+        post "/:token/verify", Countersign.Web.LinkController, :verify,
+          private: private,
+          log: false
+      end
+    end
+  end
+end

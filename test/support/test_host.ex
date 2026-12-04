@@ -78,6 +78,12 @@ defmodule Countersign.TestHost do
   @doc "Turns signing on or off for the scope."
   def set_enabled(scope_id, enabled?), do: update(scope_id, &%{&1 | enabled: enabled?})
 
+  @doc "What `reachable/1` answers for the scope's requests (default `:ok`)."
+  def set_reachable(scope_id, result), do: update(scope_id, &%{&1 | reachable: result})
+
+  @doc "What the scope's code bucket answers (default `:ok`)."
+  def set_rate(scope_id, result), do: update(scope_id, &%{&1 | rate: result})
+
   @doc "What every delivery for the scope answers from now on (default `:ok`)."
   def set_delivery_result(scope_id, result),
     do: update(scope_id, &%{&1 | delivery_result: result})
@@ -119,7 +125,14 @@ defmodule Countersign.TestHost do
   def display_name(_scope_id), do: "Test Agency"
 
   @impl Countersign.Host
-  def check_rate(_key, _scale_ms, _limit), do: :ok
+  def check_rate(key, _scale_ms, _limit) do
+    # Only the per-scope bucket names its scope, so a test limits a scope
+    # through it (`set_rate/2`); the per-request buckets always pass here.
+    case Regex.run(~r/^countersign:codes:scope:(.+)$/, key) do
+      [_, scope_id] -> Agent.get(agent(scope_id), & &1.rate)
+      nil -> :ok
+    end
+  end
 
   @impl Countersign.Host
   def audit(event, %Request{} = request, meta) do
@@ -209,7 +222,7 @@ defmodule Countersign.TestHost do
   end
 
   @impl Countersign.Delivery
-  def reachable(%Request{}), do: :ok
+  def reachable(%Request{scope_id: scope_id}), do: Agent.get(agent(scope_id), & &1.reachable)
 
   # -- state --------------------------------------------------------------------
 
@@ -218,6 +231,8 @@ defmodule Countersign.TestHost do
       enabled: true,
       reminder_days: 3,
       delivery_result: :ok,
+      reachable: :ok,
+      rate: :ok,
       subjects: %{},
       signatures: [],
       deliveries: [],

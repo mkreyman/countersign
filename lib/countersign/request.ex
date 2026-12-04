@@ -15,6 +15,7 @@ defmodule Countersign.Request do
   use Ecto.Schema
 
   @statuses [:pending, :signed, :declined, :expired, :revoked, :superseded, :failed]
+  @copy_days 30
   @channels [:email, :sms]
   @decline_kinds [:declined, :paper_requested]
 
@@ -127,4 +128,18 @@ defmodule Countersign.Request do
     do: DateTime.compare(expires_at, now) == :gt
 
   def live?(%__MODULE__{}, _now), do: false
+
+  @doc """
+  Whether a signed request's signer may still get a copy at `now`: within
+  #{@copy_days} days of `signed_at`.
+  """
+  @spec copyable?(t(), DateTime.t()) :: boolean()
+  def copyable?(%__MODULE__{status: :signed, signed_at: %DateTime{} = signed_at}, now),
+    do: DateTime.diff(now, signed_at, :second) < @copy_days * 86_400
+
+  def copyable?(%__MODULE__{}, _now), do: false
+
+  @doc "Days after signing that the signer may get a copy through the link."
+  @spec copy_days() :: pos_integer()
+  def copy_days, do: @copy_days
 end
