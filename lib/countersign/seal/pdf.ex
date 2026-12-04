@@ -150,36 +150,39 @@ defmodule Countersign.Seal.PDF do
   def resolve(doc, {:ref, num, _gen}), do: object(doc, num)
   def resolve(_doc, value), do: {:ok, value}
 
-  @doc "The catalog's object number and dictionary."
-  @spec catalog(doc()) :: {:ok, non_neg_integer(), [{String.t(), value()}]} | :error
+  @typedoc "An object's number and generation."
+  @type id :: {non_neg_integer(), non_neg_integer()}
+
+  @doc "The catalog's object id and dictionary."
+  @spec catalog(doc()) :: {:ok, id(), [{String.t(), value()}]} | :error
   def catalog(%{trailer: trailer} = doc) do
-    with {:ref, num, _} <- get(trailer, "Root"),
+    with {:ref, num, gen} <- get(trailer, "Root"),
          {:ok, {:dict, dict}} <- object(doc, num) do
-      {:ok, num, dict}
+      {:ok, {num, gen}, dict}
     else
       _other -> :error
     end
   end
 
-  @doc "The first page's object number and dictionary."
+  @doc "The first page's object id and dictionary."
   @spec first_page(doc(), [{String.t(), value()}]) ::
-          {:ok, non_neg_integer(), [{String.t(), value()}]} | :error
+          {:ok, id(), [{String.t(), value()}]} | :error
   def first_page(doc, catalog), do: descend(doc, get(catalog, "Pages"), 0)
 
   defp descend(_doc, _node, depth) when depth > 32, do: :error
 
-  defp descend(doc, {:ref, num, _}, depth) do
+  defp descend(doc, {:ref, num, gen}, depth) do
     case object(doc, num) do
-      {:ok, {:dict, dict}} -> page_or_kids(doc, num, dict, depth)
+      {:ok, {:dict, dict}} -> page_or_kids(doc, {num, gen}, dict, depth)
       _other -> :error
     end
   end
 
   defp descend(_doc, _node, _depth), do: :error
 
-  defp page_or_kids(doc, num, dict, depth) do
+  defp page_or_kids(doc, id, dict, depth) do
     case get(dict, "Type") do
-      {:name, "Page"} -> {:ok, num, dict}
+      {:name, "Page"} -> {:ok, id, dict}
       {:name, "Pages"} -> kids(doc, dict, depth)
       _other -> :error
     end
@@ -349,20 +352,25 @@ defmodule Countersign.Seal.PDF do
   def write({:raw, raw}), do: raw
 
   @doc """
-  The document with `objects` (`{num, iodata}`) appended as one incremental
-  update, and each object's offset in the result. The new section's trailer
-  keeps the old one's keys, with /Size `size` and /Prev the old startxref.
+  The document with `objects` (`{{num, gen}, iodata}`) appended as one
+  incremental update, and each object's offset in the result, by number. A
+  rewritten object keeps the generation its references name. The new
+  section's trailer keeps the old one's keys, with /Size `size` and /Prev the
+  old startxref.
   """
-  @spec append(doc(), [{non_neg_integer(), iodata()}], non_neg_integer()) ::
+  @spec append(doc(), [{id(), iodata()}], non_neg_integer()) ::
           {binary(), %{non_neg_integer() => non_neg_integer()}}
   def append(%{bin: bin, startxref: prev, trailer: trailer}, objects, size) do
     lead = if String.ends_with?(bin, ["\n", "\r"]), do: bin, else: bin <> "\n"
 
-    {body, offsets, _} =
-      Enum.reduce(objects, {[], %{}, byte_size(lead)}, fn {num, text}, {acc, offsets, at} ->
-        chunk = IO.iodata_to_binary(["#{num} 0 obj\n", text, "\nendobj\n"])
-        {[acc, chunk], Map.put(offsets, num, at), at + byte_size(chunk)}
+    {body, entries, _} =
+      Enum.reduce(objects, {[], %{}, byte_size(lead)}, fn {{num, gen}, text},
+                                                          {acc, entries, at} ->
+        chunk = IO.iodata_to_binary(["#{num} #{gen} obj\n", text, "\nendobj\n"])
+        {[acc, chunk], Map.put(entries, num, {at, gen}), at + byte_size(chunk)}
       end)
+
+    offsets = Map.new(entries, fn {num, {at, _gen}} -> {num, at} end)
 
     body = IO.iodata_to_binary(body)
     xref_at = byte_size(lead) + byte_size(body)
@@ -375,7 +383,7 @@ defmodule Countersign.Seal.PDF do
 
     tail =
       IO.iodata_to_binary([
-        xref(offsets),
+        xref(entries),
         "trailer\n",
         write({:dict, trailer}),
         "\nstartxref\n#{xref_at}\n%%EOF\n"
@@ -385,9 +393,9 @@ defmodule Countersign.Seal.PDF do
   end
 
   # One subsection per run of consecutive object numbers; each entry 20 bytes.
-  defp xref(offsets) do
+  defp xref(entries) do
     runs =
-      offsets
+      entries
       |> Enum.sort()
       |> Enum.chunk_while(
         [],
@@ -406,8 +414,13 @@ defmodule Countersign.Seal.PDF do
       Enum.map(runs, fn [{first, _} | _] = run ->
         [
           "#{first} #{length(run)}\n",
-          Enum.map(run, fn {_, at} ->
-            [String.pad_leading(Integer.to_string(at), 10, "0"), " 00000 n\r\n"]
+          Enum.map(run, fn {_, {at, gen}} ->
+            [
+              String.pad_leading(Integer.to_string(at), 10, "0"),
+              " ",
+              String.pad_leading(Integer.to_string(gen), 5, "0"),
+              " n\r\n"
+            ]
           end)
         ]
       end)

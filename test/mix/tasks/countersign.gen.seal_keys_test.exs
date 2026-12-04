@@ -50,6 +50,8 @@ defmodule Mix.Tasks.Countersign.Gen.SealKeysTest do
       SealKeys.run(["--out", Path.join(dir, "new"), "--variant", "rsa_4096"])
     end
 
+    assert_raise Mix.Error, ~r/--out is required/, fn -> SealKeys.run([]) end
+
     assert_raise Mix.Error, ~r/--years must be positive/, fn ->
       SealKeys.run(["--out", Path.join(dir, "new"), "--years", "0"])
     end

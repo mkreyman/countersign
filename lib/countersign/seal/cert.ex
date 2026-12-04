@@ -44,7 +44,7 @@ defmodule Countersign.Seal.Cert do
         DER.int(serial()),
         alg_id,
         name,
-        DER.seq([DER.time(now), DER.time(%{now | year: now.year + years})]),
+        DER.seq([DER.time(now), DER.time(DateTime.shift(now, year: years))]),
         name,
         DER.seq([alg_id, DER.bits(public)]),
         DER.ctx(3, DER.seq([key_usage(), basic_constraints()]))

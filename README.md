@@ -233,7 +233,10 @@ altered: one PAdES signature (`ETSI.CAdES.detached`) per key, each in its
 own incremental update after the untouched original, Ed25519 first and then
 SLH-DSA (FIPS 205), a post-quantum signature whose security rests on hash
 functions alone. `Countersign.Seal.verify/1` checks every signature and says
-whether the last one covers the whole file.
+whether the last one covers the whole file. Pass the certificates you seal
+with as `:trusted`: anyone can make a self-signed certificate under your
+name, so a seal proves the file unaltered only when its certificate is
+yours.
 
 ```elixir
 {:ok, {:ed25519, ed}} = Countersign.Seal.Cert.from_pem(ed_cert_pem, ed_key_pem)
@@ -241,12 +244,12 @@ whether the last one covers the whole file.
 
 {:ok, sealed} = Countersign.Seal.seal(pdf, %{ed25519: ed, slh_dsa: slh})
 {:ok, [%{alg: :ed25519}, %{alg: {:slh_dsa, :slh_dsa_sha2_192s}, covers_whole_file: true}]} =
-  Countersign.Seal.verify(sealed)
+  Countersign.Seal.verify(sealed, trusted: [elem(ed, 0), elem(slh, 0)])
 ```
 
-`mix countersign.gen.seal_keys` writes a self-signed certificate and a
-PKCS #8 key for each algorithm; keep the keys in your secret store, never in
-the repository. Keys are only ever passed in: the seal reads no
+`mix countersign.gen.seal_keys --out <dir>` writes a self-signed certificate
+and a PKCS #8 key for each algorithm into a directory outside the project;
+keep the keys in your secret store, never in the repository or `priv/`. Keys are only ever passed in: the seal reads no
 configuration and no environment.
 
 - **Identifiers.** Ed25519 is id-Ed25519 (1.3.101.112) with SHA-512, as

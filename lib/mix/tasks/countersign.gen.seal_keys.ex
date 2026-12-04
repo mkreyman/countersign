@@ -6,7 +6,7 @@ defmodule Mix.Tasks.Countersign.Gen.SealKeys do
   Ed25519 and one SLH-DSA, as PEM files `Countersign.Seal.Cert.from_pem/2`
   reads back:
 
-      $ mix countersign.gen.seal_keys --subject "Acme Care seal" --org "Acme Care"
+      $ mix countersign.gen.seal_keys --out ~/seal_keys --subject "Acme Care seal" --org "Acme Care"
 
   writes `ed25519_cert.pem`, `ed25519_key.pem`, `slh_dsa_cert.pem` and
   `slh_dsa_key.pem` into the output directory, the keys with mode 0600.
@@ -15,7 +15,8 @@ defmodule Mix.Tasks.Countersign.Gen.SealKeys do
 
   ## Options
 
-    * `--out` - the directory to write into (default `priv/seal_keys`)
+    * `--out` - the directory to write into (required): pick one outside the
+      project, since a key under `priv/` is committed and ships in a release
     * `--subject` - the certificates' common name (default `Countersign seal`)
     * `--org` - an organization for the certificates' subject
     * `--variant` - the SLH-DSA parameter set, as its OTP name (default
@@ -38,7 +39,12 @@ defmodule Mix.Tasks.Countersign.Gen.SealKeys do
   def run(args) do
     {opts, _argv} = OptionParser.parse!(args, strict: @switches)
 
-    out = Keyword.get(opts, :out, Path.join("priv", "seal_keys"))
+    out =
+      opts[:out] ||
+        Mix.raise(
+          "--out is required: a directory outside the project, so the keys are neither committed nor shipped in a release"
+        )
+
     subject = Keyword.get(opts, :subject, "Countersign seal")
     variant = variant!(Keyword.get(opts, :variant, "slh_dsa_sha2_192s"))
     years = Keyword.get(opts, :years, 10)

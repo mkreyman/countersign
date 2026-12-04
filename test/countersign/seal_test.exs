@@ -254,8 +254,9 @@ defmodule Countersign.SealTest do
     test "a byte flipped in the SLH-DSA revision only fails the SLH-DSA signature", %{
       sealed: sealed
     } do
+      # A letter of the SLH-DSA widget's /T, after that signature's /Contents.
       [_first, [_, _, c, _]] = byte_ranges(sealed)
-      at = c + 10
+      {at, _} = :binary.match(sealed, "slh_dsa)", scope: {c, byte_size(sealed) - c})
       <<before::binary-size(^at), byte, rest::binary>> = sealed
       flipped = before <> <<Bitwise.bxor(byte, 1)>> <> rest
 
@@ -294,6 +295,87 @@ defmodule Countersign.SealTest do
     end
   end
 
+  describe "review round 1" do
+    test "each entry carries the signer's certificate, and :trusted pins it",
+         %{sealed: sealed, ed: {ed_cert, _}, slh: {slh_cert, _}} do
+      assert {:ok, [%{certificate: ^ed_cert}, %{certificate: ^slh_cert}]} = Seal.verify(sealed)
+      assert {:ok, [_, _]} = Seal.verify(sealed, trusted: [ed_cert, slh_cert])
+      assert Seal.verify(sealed, trusted: [slh_cert]) == {:error, {:untrusted, :ed25519}}
+    end
+
+    test "a forged reseal under the same name is caught by :trusted", %{
+      pdf: pdf,
+      ed: {ed_cert, _}
+    } do
+      forged = Cert.self_signed(:ed25519, "Seal test Ed25519", org: "Countersign")
+      {:ok, sealed} = Seal.seal(pdf, %{ed25519: forged})
+
+      assert {:ok, [%{subject: "Seal test Ed25519"}]} = Seal.verify(sealed)
+      assert Seal.verify(sealed, trusted: [ed_cert]) == {:error, {:untrusted, :ed25519}}
+    end
+
+    test "a signature by another algorithm already in the file is left out", %{
+      pdf: pdf,
+      ed: ed,
+      slh: slh
+    } do
+      {:ok, first} = Seal.seal(pdf, %{ed25519: ed})
+      # Rename the SignerInfo's algorithm to id-Ed448 (same length): a
+      # readable SignedData that is not a seal.
+      foreign = replace_last(first, "300506032B6570", "300506032B6571")
+      {:ok, sealed} = Seal.seal(foreign, %{ed25519: ed, slh_dsa: slh})
+
+      assert {:ok, [%{alg: :ed25519}, %{alg: @slh, covers_whole_file: true}]} =
+               Seal.verify(sealed)
+    end
+
+    test "a /ByteRange outside a signature field is not read", %{sealed: sealed} do
+      assert {:ok, [%{covers_whole_file: false}, %{covers_whole_file: false}]} =
+               Seal.verify(sealed <> "% /ByteRange [0 10 20 30]\n")
+    end
+
+    test "a file that is not a readable PDF is malformed" do
+      assert Seal.verify("not a pdf") == {:error, :malformed}
+    end
+
+    test "a rewritten catalog keeps its generation", %{pdf: pdf, ed: ed} do
+      gen1 = catalog_generation_one(pdf)
+      {:ok, sealed} = Seal.seal(gen1, %{ed25519: ed})
+      update = binary_part(sealed, byte_size(gen1), byte_size(sealed) - byte_size(gen1))
+
+      assert update =~ "\n16 1 obj\n"
+      refute update =~ "\n16 0 obj\n"
+      assert update =~ ~r/\d{10} 00001 n\r\n/
+      assert {:ok, [%{alg: :ed25519}]} = Seal.verify(sealed)
+    end
+
+    test "a certificate made on Feb 29 expires on Feb 28" do
+      {cert, _key} = Cert.self_signed(:ed25519, "Leap", now: ~U[2028-02-29 12:00:00Z], years: 10)
+      assert cert =~ "380228120000Z"
+      refute cert =~ "380229"
+    end
+
+    test "/M is written in UTC whatever zone signed_at is in", %{pdf: pdf, ed: ed} do
+      denver = %DateTime{
+        year: 2026,
+        month: 12,
+        day: 4,
+        hour: 8,
+        minute: 0,
+        second: 0,
+        microsecond: {0, 0},
+        time_zone: "America/Denver",
+        zone_abbr: "MST",
+        utc_offset: -7 * 3600,
+        std_offset: 0
+      }
+
+      {:ok, sealed} = Seal.seal(pdf, %{ed25519: ed}, signed_at: denver)
+      assert sealed =~ "/M (D:20261204150000+00'00')"
+      assert {:ok, [%{signed_at: ~U[2026-12-04 15:00:00Z]}]} = Seal.verify(sealed)
+    end
+  end
+
   describe "Cert PEM" do
     test "certificate and PKCS #8 key PEMs read back as the pair seal/3 takes", %{
       pdf: pdf,
@@ -322,6 +404,28 @@ defmodule Countersign.SealTest do
   end
 
   # -- helpers -------------------------------------------------------------------
+
+  defp replace_last(bin, hex_from, hex_to) do
+    {pos, _} = bin |> :binary.matches(hex_from) |> List.last()
+
+    binary_part(bin, 0, pos) <>
+      hex_to <>
+      binary_part(bin, pos + byte_size(hex_from), byte_size(bin) - pos - byte_size(hex_from))
+  end
+
+  # The fixture with its catalog (object 16) at generation 1: the object
+  # header, its xref entry and the trailer's /Root, each the same length.
+  defp catalog_generation_one(pdf) do
+    [head, table] = :binary.split(pdf, "\nxref\n")
+    [first_line | entries] = String.split(table, "\n")
+    entries = List.update_at(entries, 16, &String.replace(&1, " 00000 n", " 00001 n"))
+
+    head
+    |> String.replace("\n16 0 obj", "\n16 1 obj")
+    |> Kernel.<>("\nxref\n")
+    |> Kernel.<>(Enum.join([first_line | entries], "\n"))
+    |> String.replace("/Root 16 0 R", "/Root 16 1 R")
+  end
 
   defp byte_ranges(pdf) do
     ~r/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/

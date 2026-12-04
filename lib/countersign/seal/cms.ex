@@ -77,23 +77,39 @@ defmodule Countersign.Seal.CMS do
 
   @doc """
   The one signer of a SignedData, from `der` (trailing zero padding, as a
-  /Contents placeholder leaves, is ignored): `:error` for anything else.
+  /Contents placeholder leaves, is ignored); `:unsupported` for a readable
+  SignedData whose signer uses another algorithm or digest (an RSA or ECDSA
+  signature, not a seal); `:error` for anything else.
   """
-  @spec parse(binary()) :: {:ok, parsed()} | :error
+  @spec parse(binary()) :: {:ok, parsed()} | :unsupported | :error
   def parse(der) do
     with {:ok, {0x30, info, _}, _padding} <- DER.take(der),
          {:ok, [{0x06, oid, _}, {0xA0, wrapped, _}]} <- DER.children(info),
          @signed_data <- DER.oid_string(oid),
          {:ok, [{0x30, sd, _}]} <- DER.children(wrapped),
          {:ok, fields} <- DER.children(sd),
-         {:ok, cert_der} <- certificate(fields),
-         {:ok, cert} <- Cert.parse(cert_der),
          {0x31, signers, _} <- List.last(fields),
          {:ok, [{0x30, si, _}]} <- DER.children(signers),
          {:ok, [_v, _sid, {0x30, d_alg, _}, {0xA0, attrs, _}, {0x30, s_alg, _}, {0x04, sig, _}]} <-
-           DER.children(si),
-         digest when not is_nil(digest) <- oid_in(d_alg, &Alg.digest_from_oid/1),
-         alg when not is_nil(alg) <- oid_in(s_alg, &Alg.from_oid/1),
+           DER.children(si) do
+      ours(
+        fields,
+        oid_in(d_alg, &Alg.digest_from_oid/1),
+        oid_in(s_alg, &Alg.from_oid/1),
+        attrs,
+        sig
+      )
+    else
+      _other -> :error
+    end
+  end
+
+  defp ours(_fields, digest, alg, _attrs, _sig) when is_nil(digest) or is_nil(alg),
+    do: :unsupported
+
+  defp ours(fields, digest, alg, attrs, sig) do
+    with {:ok, cert_der} <- certificate(fields),
+         {:ok, cert} <- Cert.parse(cert_der),
          {:ok, attr_list} <- DER.children(attrs),
          {:ok, message_digest} <- attr(attr_list, @message_digest) do
       {:ok,
