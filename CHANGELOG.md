@@ -71,6 +71,18 @@ allowed in 0.x and are marked **Breaking**.
   switched-on scope), `Requests.review/2` (the subject, checked against
   the request, or the request superseded) and `Requests.copy_subject/2`.
 - The demo app in `examples/demo`.
+- The signing certificate: `Countersign.Certificate` (`facts/3`, `html/4`,
+  `render/3`, the page `Countersign.Certificate.HTML`) and the worker
+  template `Countersign.Workers.Certificate`, which `Requests.sign/3`
+  enqueues in the sign transaction when the config names a
+  `:certificate_worker`; it renders through `Host.html_to_pdf/1`, stores
+  through `Signable.store_document/4` with the request row locked, and pins
+  `certificate_ref` once.
+- `Countersign.Migrations` version 2: `signing_requests.resent_times`,
+  `verified_times` (every resend and every code verification) and
+  `sign_method` (`:drawn` or `:typed`). A host that ran version 1 adds a
+  migration calling `up(version: 2)` and `down(version: 2)`;
+  `mix countersign.gen.migration` writes the current version.
 
 ### Changed
 
@@ -83,5 +95,8 @@ allowed in 0.x and are marked **Breaking**.
 - `Config`'s `:disclosure` defaults to `Countersign.Disclosure.default/0`;
   `nil` still turns consent off.
 - `Host.reminder_days/1` may answer `0`, which sends no reminder.
+- **Breaking:** `Countersign.Signable` gains `type_label/1`, the subject's
+  kind as the certificate names it, and `store_document/4` may answer
+  `{:cancel, reason}` for a failure no retry fixes.
 - `Requests.open/2` looks the token up whatever its shape, so a malformed
   token costs the same as an unknown one.

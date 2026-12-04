@@ -38,6 +38,10 @@ defmodule Countersign.Config do
   `Countersign.Workers.Code`: `Countersign.Requests.request_code/2` then
   enqueues the code's delivery on `:oban` (default `Oban`) in the transaction
   that wrote the code, instead of delivering it in the caller's process.
+
+  `:certificate_worker`, when given, is a module that `use`s
+  `Countersign.Workers.Certificate`: `Countersign.Requests.sign/3` then
+  enqueues the signing certificate on `:oban` in the sign transaction.
   """
 
   @enforce_keys [:repo, :host, :signable, :delivery, :base_url, :secret_key_base]
@@ -45,6 +49,7 @@ defmodule Countersign.Config do
               [
                 :disclosure,
                 :code_worker,
+                :certificate_worker,
                 :signature_pad,
                 sign_path: "/sign",
                 session_key: "countersign",
@@ -64,6 +69,7 @@ defmodule Countersign.Config do
           sign_path: String.t(),
           session_key: String.t(),
           code_worker: module() | nil,
+          certificate_worker: module() | nil,
           oban: Oban.name(),
           signature_pad: {module(), atom()} | nil
         }
@@ -91,7 +97,15 @@ defmodule Countersign.Config do
 
     allowed =
       @enforce_keys ++
-        [:disclosure, :sign_path, :session_key, :code_worker, :oban, :signature_pad]
+        [
+          :disclosure,
+          :sign_path,
+          :session_key,
+          :code_worker,
+          :certificate_worker,
+          :oban,
+          :signature_pad
+        ]
 
     case Enum.reject(@enforce_keys, &(Map.get(opts, &1) != nil)) do
       [] -> :ok
@@ -122,6 +136,7 @@ defmodule Countersign.Config do
       sign_path: sign_path!(Map.get(opts, :sign_path, "/sign")),
       session_key: session_key!(Map.get(opts, :session_key, "countersign")),
       code_worker: Map.get(opts, :code_worker),
+      certificate_worker: Map.get(opts, :certificate_worker),
       oban: Map.get(opts, :oban, Oban),
       signature_pad: signature_pad!(Map.get(opts, :signature_pad))
     }

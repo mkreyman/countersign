@@ -1,4 +1,6 @@
 defmodule Countersign.Migrations do
+  @current_version 2
+
   @moduledoc """
   Creates and drops Countersign's tables from a host migration, in the
   shape of `Oban.Migration`.
@@ -16,10 +18,18 @@ defmodule Countersign.Migrations do
   A later package release that changes the tables adds a version; the host
   then adds a migration calling `up(version: 2)` and `down(version: 2)`.
 
+  ## Versions
+
+    1. `signing_requests` and `signing_codes`.
+    2. `signing_requests.resent_times`, `verified_times` and `sign_method`:
+       the time of every resend and every code verification, and whether
+       the signature was drawn or typed, for the signing certificate
+       (`Countersign.Certificate`).
+
   ## Options
 
     * `:version` - for `up/1`, the version to migrate up to (default: the
-      current version, #{1}); for `down/1`, the version to migrate down to
+      current version, #{@current_version}); for `down/1`, the version to migrate down to
       and including (default: 1, which drops every table).
     * `:prefix` - the Postgres schema to create the tables in (default
       `"public"`). A prefix other than `"public"` is created when missing
@@ -30,8 +40,6 @@ defmodule Countersign.Migrations do
   """
 
   use Ecto.Migration
-
-  @current_version 1
 
   @doc "The newest migration version this release of Countersign ships."
   @spec current_version() :: pos_integer()
@@ -78,6 +86,8 @@ defmodule Countersign.Migrations do
 
   defp change(1, :up, prefix), do: v1_up(prefix)
   defp change(1, :down, prefix), do: v1_down(prefix)
+  defp change(2, :up, prefix), do: v2_up(prefix)
+  defp change(2, :down, prefix), do: v2_down(prefix)
 
   defp v1_up(prefix) do
     create_if_not_exists table(:signing_requests, primary_key: false, prefix: prefix) do
@@ -185,6 +195,34 @@ defmodule Countersign.Migrations do
   defp v1_down(prefix) do
     drop_if_exists table(:signing_codes, prefix: prefix)
     drop_if_exists table(:signing_requests, prefix: prefix)
+  end
+
+  # Version 2: the time of every resend and every code verification, and the
+  # signing method, for the signing certificate. `last_sent_at` and
+  # `verified_at` keep only the newest time.
+  defp v2_up(prefix) do
+    alter table(:signing_requests, prefix: prefix) do
+      add_if_not_exists :resent_times, {:array, :utc_datetime_usec},
+        null: false,
+        default: fragment("'{}'")
+
+      add_if_not_exists :verified_times, {:array, :utc_datetime_usec},
+        null: false,
+        default: fragment("'{}'")
+
+      add_if_not_exists :sign_method, :string
+    end
+  end
+
+  # `ALTER TABLE IF EXISTS`: a second `down/1` to version 1 meets the table
+  # already dropped.
+  defp v2_down(prefix) do
+    execute("""
+    ALTER TABLE IF EXISTS #{quote_name(prefix)}.signing_requests
+      DROP COLUMN IF EXISTS sign_method,
+      DROP COLUMN IF EXISTS verified_times,
+      DROP COLUMN IF EXISTS resent_times
+    """)
   end
 
   defp quote_name(prefix), do: ~s("#{prefix}")

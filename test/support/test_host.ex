@@ -75,6 +75,9 @@ defmodule Countersign.TestHost do
   @doc "The reminder days the scope answers (default 3)."
   def set_reminder_days(scope_id, days), do: update(scope_id, &%{&1 | reminder_days: days})
 
+  @doc "What `store_document/4` answers: `:ok` (store) or the error to answer instead."
+  def set_store_result(scope_id, result), do: update(scope_id, &%{&1 | store_result: result})
+
   @doc "Turns signing on or off for the scope."
   def set_enabled(scope_id, enabled?), do: update(scope_id, &%{&1 | enabled: enabled?})
 
@@ -176,6 +179,9 @@ defmodule Countersign.TestHost do
     do: {:ok, "%PDF-1.7 #{purpose} #{subject.type} #{subject.id}"}
 
   @impl Countersign.Signable
+  def type_label(subject), do: "Test #{subject.type}"
+
+  @impl Countersign.Signable
   def role_label(_subject, role), do: String.capitalize(role)
 
   @impl Countersign.Signable
@@ -203,8 +209,14 @@ defmodule Countersign.TestHost do
 
   @impl Countersign.Signable
   def store_document(subject, :certificate, pdf, %Request{} = request) do
-    record(subject.scope_id, :documents, {request.id, pdf})
-    {:ok, "doc-#{request.id}"}
+    case Agent.get(agent(subject.scope_id), & &1.store_result) do
+      :ok ->
+        record(subject.scope_id, :documents, {request.id, pdf})
+        {:ok, "doc-#{request.id}"}
+
+      other ->
+        other
+    end
   end
 
   # -- Countersign.Delivery -----------------------------------------------------
@@ -231,6 +243,7 @@ defmodule Countersign.TestHost do
       enabled: true,
       reminder_days: 3,
       delivery_result: :ok,
+      store_result: :ok,
       reachable: :ok,
       rate: :ok,
       subjects: %{},

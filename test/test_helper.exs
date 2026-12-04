@@ -14,7 +14,11 @@ end
 
 Ecto.Migrator.run(
   Repo,
-  [{1, Countersign.Test.Migration}, {2, Countersign.Test.ObanMigration}],
+  [
+    {1, Countersign.Test.Migration},
+    {2, Countersign.Test.ObanMigration},
+    {3, Countersign.Test.MigrationV2}
+  ],
   :up,
   all: true,
   log: false

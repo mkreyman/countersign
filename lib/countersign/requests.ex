@@ -219,6 +219,7 @@ defmodule Countersign.Requests do
       expires_at: DateTime.add(now, config.host.link_days(request.scope_id), :day),
       send_count: request.send_count + 1,
       last_sent_at: now,
+      resent_times: request.resent_times ++ [now],
       failed_reason: nil,
       opened_at: nil,
       reminded_at: nil,
@@ -622,8 +623,18 @@ defmodule Countersign.Requests do
   # signed request admits the signer to the copy and changes no evidence.
   defp stamp_verified(_config, %Request{status: :signed} = request, _now), do: request
 
-  defp stamp_verified(config, request, now),
-    do: request |> change(verified_at: now) |> config.repo.update!()
+  # The row is not locked here, so the time is appended in the database: two
+  # verifications at once both land in `verified_times`.
+  defp stamp_verified(config, request, now) do
+    {1, [stamped]} =
+      config.repo.update_all(
+        from(r in Request, where: r.id == ^request.id, select: r),
+        set: [verified_at: now, updated_at: now],
+        push: [verified_times: now]
+      )
+
+    stamped
+  end
 
   @doc """
   Records that the signer accepted the configured electronic-records
@@ -1124,8 +1135,9 @@ defmodule Countersign.Requests do
     if config.signable.content_hash(subject) == request.content_sha256 do
       case config.signable.record_signature(subject, request, input, meta) do
         {:ok, signature_ref} ->
-          signed = mark_signed(config, request, signature_ref, meta)
+          signed = mark_signed(config, request, signature_ref, input, meta)
           :ok = config.host.audit(:sign, signed, meta)
+          :ok = enqueue_certificate(config, signed)
           {:ok, signed}
 
         {:error, reason} when reason in [:changed, :already_signed] ->
@@ -1179,17 +1191,27 @@ defmodule Countersign.Requests do
     if config.host.enabled?(scope_id), do: :ok, else: {:error, :disabled}
   end
 
-  defp mark_signed(config, request, signature_ref, meta) do
+  defp mark_signed(config, request, signature_ref, input, meta) do
     request
     |> change(
       status: :signed,
       signed_at: config.host.now(),
       signature_ref: to_string(signature_ref),
+      sign_method: Map.get(input, :method),
       sign_ip: Map.get(meta, :ip_address),
       sign_user_agent: Map.get(meta, :user_agent),
       last_token_ciphertext: nil
     )
     |> config.repo.update!()
+  end
+
+  # The certificate job, in the sign transaction, when the config names a
+  # `:certificate_worker`; a rollback takes the job with it.
+  defp enqueue_certificate(%Config{certificate_worker: nil}, _signed), do: :ok
+
+  defp enqueue_certificate(%Config{certificate_worker: worker} = config, signed) do
+    {:ok, _job} = Oban.insert(config.oban, worker.job(signed))
+    :ok
   end
 
   defp supersede!(config, request, meta) do

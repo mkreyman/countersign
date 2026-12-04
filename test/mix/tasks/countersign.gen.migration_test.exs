@@ -25,7 +25,7 @@ defmodule Mix.Tasks.Countersign.Gen.MigrationTest do
            defmodule MyApp.Repo.Migrations.CreateCountersignTables do
              use Ecto.Migration
 
-             def up, do: Countersign.Migrations.up(version: 1)
+             def up, do: Countersign.Migrations.up(version: 2)
              def down, do: Countersign.Migrations.down(version: 1)
            end
            """
@@ -39,7 +39,7 @@ defmodule Mix.Tasks.Countersign.Gen.MigrationTest do
 
   test "passes a prefix through and refuses a malformed version", %{tmp_dir: dir} do
     assert Migration.contents("MyApp.Repo", "signing") =~
-             ~s{Countersign.Migrations.up(version: 1, prefix: "signing")}
+             ~s{Countersign.Migrations.up(version: 2, prefix: "signing")}
 
     assert_raise Mix.Error, ~r/14 digits/, fn ->
       Migration.run(["--migrations-path", dir, "--version", "2026"])

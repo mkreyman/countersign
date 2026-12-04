@@ -51,6 +51,9 @@ defmodule Countersign.Signable do
   """
   @callback render_pdf(subject(), purpose()) :: {:ok, binary()} | {:error, :busy | term()}
 
+  @doc "The human name of the subject's kind (\"Plan of Care\"), as the signing certificate shows it."
+  @callback type_label(subject()) :: String.t()
+
   @doc "The human label of `role` on this subject, as the signing page shows it."
   @callback role_label(subject(), role :: String.t()) :: String.t()
 
@@ -69,7 +72,13 @@ defmodule Countersign.Signable do
               | {:error, :already_signed}
               | {:error, term()}
 
-  @doc "Stores a generated document (the signing certificate) against the subject."
+  @doc """
+  Stores a generated document (the signing certificate) against the subject.
+  `Countersign.Workers.Certificate` calls it with the request row locked and
+  pins the answer as `certificate_ref`. `{:error, :busy}` or
+  `{:error, :timeout}` snoozes the job, `{:cancel, reason}` ends it for good
+  (the owner is gone), and any other error retries it.
+  """
   @callback store_document(subject(), :certificate, pdf :: binary(), Request.t()) ::
-              {:ok, document_ref :: String.t()} | {:error, term()}
+              {:ok, document_ref :: String.t()} | {:cancel, term()} | {:error, term()}
 end

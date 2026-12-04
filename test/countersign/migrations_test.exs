@@ -14,8 +14,22 @@ defmodule Countersign.MigrationsTest do
   defmodule ReplayMigration do
     use Ecto.Migration
 
-    def up, do: Countersign.Migrations.up(version: 1, prefix: "countersign_replay")
+    def up, do: Countersign.Migrations.up(version: 2, prefix: "countersign_replay")
     def down, do: Countersign.Migrations.down(version: 1, prefix: "countersign_replay")
+  end
+
+  # A host that ran version 1 adds a migration for version 2 only.
+  defmodule V2Migration do
+    use Ecto.Migration
+
+    def up, do: Countersign.Migrations.up(version: 2, prefix: "countersign_replay")
+    def down, do: Countersign.Migrations.down(version: 2, prefix: "countersign_replay")
+  end
+
+  defmodule V1Migration do
+    use Ecto.Migration
+
+    def up, do: Countersign.Migrations.up(version: 1, prefix: "countersign_replay")
   end
 
   # DDL that must commit cannot run inside the sandbox, and the migrator runs
@@ -48,6 +62,7 @@ defmodule Countersign.MigrationsTest do
              ~r/UNIQUE INDEX .* \(scope_id, subject_type, subject_id, role\) NULLS NOT DISTINCT WHERE \(\(status\)::text = 'pending'::text\)/
 
     assert definition("signing_requests_due_index") =~ "(scope_id, status, expires_at)"
+    assert "resent_times" in columns() and "verified_times" in columns()
 
     assert :ok = migrate(repo, :down)
     assert tables() == []
@@ -57,9 +72,27 @@ defmodule Countersign.MigrationsTest do
     cleanup()
   end
 
+  test "version 2 alone, up twice and down twice, adds and removes only its columns",
+       %{repo: repo} do
+    assert :ok = Ecto.Migrator.up(Repo, @version - 1, V1Migration, log: false, dynamic_repo: repo)
+    refute "resent_times" in columns()
+
+    assert :ok = migrate(repo, :up, V2Migration)
+    assert :ok = migrate(repo, :up, V2Migration)
+    assert "resent_times" in columns() and "verified_times" in columns()
+
+    assert :ok = migrate(repo, :down, V2Migration)
+    assert :ok = migrate(repo, :down, V2Migration)
+    refute "resent_times" in columns()
+    refute "verified_times" in columns()
+    assert "signing_requests" in tables()
+  after
+    cleanup()
+  end
+
   test "rejects a version it does not know and a prefix that is not an identifier" do
-    assert_raise ArgumentError, ~r/:version must be an integer from 1 to 1/, fn ->
-      Countersign.Migrations.up(version: 2)
+    assert_raise ArgumentError, ~r/:version must be an integer from 1 to 2/, fn ->
+      Countersign.Migrations.up(version: 3)
     end
 
     assert_raise ArgumentError, ~r/:prefix must be a lowercase Postgres identifier/, fn ->
@@ -69,18 +102,27 @@ defmodule Countersign.MigrationsTest do
 
   # Runs the migration in `direction` whether or not schema_migrations says it
   # already ran, which is what a re-run after a lost acknowledgement does.
-  defp migrate(repo, :up) do
+  defp migrate(repo, direction, migration \\ ReplayMigration)
+
+  defp migrate(repo, :up, migration) do
     Repo.query!("DELETE FROM schema_migrations WHERE version = $1", [@version])
-    Ecto.Migrator.up(Repo, @version, ReplayMigration, log: false, dynamic_repo: repo)
+    Ecto.Migrator.up(Repo, @version, migration, log: false, dynamic_repo: repo)
   end
 
-  defp migrate(repo, :down) do
+  defp migrate(repo, :down, migration) do
     Repo.query!(
       "INSERT INTO schema_migrations (version, inserted_at) VALUES ($1, now()) ON CONFLICT DO NOTHING",
       [@version]
     )
 
-    Ecto.Migrator.down(Repo, @version, ReplayMigration, log: false, dynamic_repo: repo)
+    Ecto.Migrator.down(Repo, @version, migration, log: false, dynamic_repo: repo)
+  end
+
+  defp columns do
+    query_column(
+      "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'signing_requests'",
+      [@prefix]
+    )
   end
 
   defp indexes do
@@ -111,6 +153,9 @@ defmodule Countersign.MigrationsTest do
 
   defp cleanup do
     Repo.query!("DROP SCHEMA IF EXISTS #{@prefix} CASCADE")
-    Repo.query!("DELETE FROM schema_migrations WHERE version = $1", [@version])
+
+    Repo.query!("DELETE FROM schema_migrations WHERE version = ANY($1)", [
+      [@version, @version - 1]
+    ])
   end
 end

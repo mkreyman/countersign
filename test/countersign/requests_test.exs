@@ -52,6 +52,7 @@ defmodule Countersign.RequestsTest do
 
       assert {:ok, verified} = Requests.verify_code(config, opened, code)
       assert verified.verified_at
+      assert verified.verified_times == [verified.verified_at]
 
       assert {:ok, consented} = Requests.consent(config, verified, %{ip_address: "203.0.113.9"})
       assert consented.consent_version == 1
@@ -70,6 +71,7 @@ defmodule Countersign.RequestsTest do
       assert signed.signature_ref == "sig-1"
       assert signed.sign_ip == "203.0.113.9"
       assert signed.sign_user_agent == "TestBrowser/1"
+      assert signed.sign_method == :typed
       assert is_nil(signed.last_token_ciphertext)
 
       assert [signature] = TestHost.recorded(scope_id, :signatures)

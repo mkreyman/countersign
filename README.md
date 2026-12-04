@@ -62,7 +62,7 @@ Countersign needs PostgreSQL 15 or later (`NULLS NOT DISTINCT`).
 | behaviour | what your module answers |
 |---|---|
 | `Countersign.Host` | Is signing on for this scope, how long links live, the name messages show, rate limiting, audit, notifications, HTML to PDF, the clock, and `lock_subject/4`, the per-subject lock every send and signature takes first. |
-| `Countersign.Signable` | Fetch the subject, its content hash, whether it still takes signatures, render it as a PDF, the label of a role, `record_signature/4` (write the signature into your own records) and `store_document/4`. |
+| `Countersign.Signable` | Fetch the subject, its content hash, whether it still takes signatures, render it as a PDF, the name of its kind and the label of a role, `record_signature/4` (write the signature into your own records) and `store_document/4` (keep the signing certificate). |
 | `Countersign.Delivery` | Deliver a link or a code by the request's channel (`email` or `sms`), and whether the address is still reachable. |
 
 A *scope* is your tenant (an account, an organisation), or `nil` in a
