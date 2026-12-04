@@ -13,9 +13,9 @@ Postgres, and talks to the outside world only through three behaviours you
 implement.
 
 > **Status: 0.1.0-dev.** The data model, the behaviours and the core path
-> (send, open, code, consent, sign) and the sender's side (resend, revoke,
-> supersede) are in place. Decline, reminders,
-> expiry, the signing LiveView, the signing certificate and the PDF seal land
+> (send, open, code, consent, sign), the sender's side (resend, revoke,
+> supersede), and delivery with the daily reminder and expiry are in place.
+> Decline, the signing LiveView, the signing certificate and the PDF seal land
 > in the 0.x releases that follow; see [CHANGELOG.md](CHANGELOG.md).
 > Breaking changes are allowed in 0.x and are recorded there.
 
@@ -131,6 +131,35 @@ end
 
 `examples/demo/lib/demo/signing/` has a complete `Signable` and `Delivery`
 next to this host.
+
+## Delivery and the daily sweep
+
+Two Oban workers carry the links and run the daily sweep. Each is a `use`
+in a module of yours that names your config:
+
+```elixir
+defmodule MyApp.Signing.DeliveryWorker do
+  use Countersign.Workers.Delivery, queue: :notifications, max_attempts: 5
+
+  @impl true
+  def config, do: MyApp.Signing.config()
+end
+
+defmodule MyApp.Signing.DailyWorker do
+  use Countersign.Workers.Daily, delivery: MyApp.Signing.DeliveryWorker
+
+  @impl true
+  def config, do: MyApp.Signing.config()
+end
+```
+
+Insert `MyApp.Signing.DeliveryWorker.job(request)` for each request a send
+or a resend answers (the `:after_insert` and `:after_resend` hooks run in
+the same transaction), and schedule the daily worker with Oban's cron
+plugin. Its job args carry no token and no address. While `enabled?/1`
+answers false for a scope, a delivery snoozes and no reminder goes out, but
+links still expire on their date. A link that cannot be delivered after
+the last attempt fails the request.
 
 ## Quick start: the demo app
 
