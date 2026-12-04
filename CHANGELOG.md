@@ -9,6 +9,11 @@ allowed in 0.x and are marked **Breaking**.
 
 ### Added
 
+- `Countersign.Seal`: `seal/3` adds an Ed25519 and an SLH-DSA PAdES
+  signature (`ETSI.CAdES.detached`) to a PDF as two incremental updates;
+  `verify/1` checks them. `Countersign.Seal.Cert` makes and reads the
+  self-signed certificates and PKCS #8 keys, and
+  `mix countersign.gen.seal_keys` writes them.
 - The behaviours `Countersign.Host`, `Countersign.Signable` and
   `Countersign.Delivery`.
 - `Countersign.Config`, validated by `Config.new!/1`.

@@ -228,11 +228,47 @@ question for your counsel.
 
 ## Sealed PDFs
 
-Signed documents will be sealed with two signatures: Ed25519 and the
-post-quantum, hash-based SLH-DSA. PDF readers do not verify SLH-DSA seals
-yet, so a seal is verified with `Countersign.Seal.verify/1`, which arrives
-with the seal in a later 0.x release. The seal needs an OTP linked to
-OpenSSL 3.5 or later; CI checks it on every run.
+`Countersign.Seal.seal/3` seals a PDF so it proves by itself that it was not
+altered: one PAdES signature (`ETSI.CAdES.detached`) per key, each in its
+own incremental update after the untouched original, Ed25519 first and then
+SLH-DSA (FIPS 205), a post-quantum signature whose security rests on hash
+functions alone. `Countersign.Seal.verify/1` checks every signature and says
+whether the last one covers the whole file. Pass the certificates you seal
+with as `:trusted`: anyone can make a self-signed certificate under your
+name, so a seal proves the file unaltered only when its certificate is
+yours.
+
+```elixir
+{:ok, {:ed25519, ed}} = Countersign.Seal.Cert.from_pem(ed_cert_pem, ed_key_pem)
+{:ok, {{:slh_dsa, _}, slh}} = Countersign.Seal.Cert.from_pem(slh_cert_pem, slh_key_pem)
+
+{:ok, sealed} = Countersign.Seal.seal(pdf, %{ed25519: ed, slh_dsa: slh})
+{:ok, [%{alg: :ed25519}, %{alg: {:slh_dsa, :slh_dsa_sha2_192s}, covers_whole_file: true}]} =
+  Countersign.Seal.verify(sealed, trusted: [elem(ed, 0), elem(slh, 0)])
+```
+
+`mix countersign.gen.seal_keys --out <dir>` writes a self-signed certificate
+and a PKCS #8 key for each algorithm into a directory outside the project;
+keep the keys in your secret store, never in the repository or `priv/`. Keys are only ever passed in: the seal reads no
+configuration and no environment.
+
+- **Identifiers.** Ed25519 is id-Ed25519 (1.3.101.112) with SHA-512, as
+  RFC 8419 requires. SLH-DSA is SLH-DSA-SHA2-192s (2.16.840.1.101.3.4.3.22,
+  NIST category 3) by default; `:slh_dsa_variant` picks any of the twelve
+  sets (RFC 9814, NIST CSOR sigAlgs 20 to 31), with SHA-512 for the 192 and
+  256 sets and SHA-256 for the 128 sets.
+- **Who can verify what.** `Countersign.Seal.verify/1` is the verifier of
+  record for both signatures. OpenSSL 3.5 or later verifies both
+  (`openssl cms -verify`). Today's PDF readers verify neither: poppler's
+  `pdfsig` lists both signatures and their byte ranges, but its NSS and
+  GnuPG backends verify no Ed25519 CMS (OpenSSL's own included) and no
+  SLH-DSA.
+- **Requirements.** An OTP linked to OpenSSL 3.5 or later, for SLH-DSA;
+  `seal/3` refuses with `{:error, {:unsupported, variant}}` rather than seal
+  with Ed25519 alone. CI runs the seal's tests on such an OTP, and they fail,
+  not skip, without it. Classic cross-reference tables only: a PDF with a
+  cross-reference stream is refused (`{:error, :xref_stream}`), as is an
+  encrypted one. No dependency beyond OTP's `:crypto` and `:public_key`.
 
 ## Security
 

@@ -28,4 +28,5 @@ Ecto.Adapters.SQL.Sandbox.mode(Repo, :manual)
 
 {:ok, _} = Countersign.Test.Endpoint.start_link(Countersign.Test.Endpoint.test_options())
 
-ExUnit.start()
+# pdfsig and the openssl CLI: CI installs them and runs `--include external_tool`.
+ExUnit.start(exclude: [:external_tool])

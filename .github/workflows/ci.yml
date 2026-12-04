@@ -92,6 +92,8 @@ jobs:
         run: apt-get update && apt-get install -y --no-install-recommends build-essential git
       - name: OpenSSL
         run: erl -noshell -eval 'io:format("crypto:info_lib() = ~p~n", [crypto:info_lib()]), halt().'
+      - name: pdfsig and the openssl CLI (the seal's external-tool tests)
+        run: apt-get install -y --no-install-recommends poppler-utils openssl
       - uses: actions/cache@v4
         with:
           path: |
@@ -100,7 +102,7 @@ jobs:
           key: test-${{ hashFiles('mix.lock') }}
       - run: mix local.hex --force && mix local.rebar --force
       - run: mix deps.get
-      - run: mix test --warnings-as-errors
+      - run: mix test --warnings-as-errors --include external_tool
 
   demo:
     name: Demo app signs end to end
