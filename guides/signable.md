@@ -23,7 +23,9 @@ subject is refused with `{:error, :not_signable}`.
 `c:Countersign.Signable.content_hash/1` answers 64 lowercase hex characters,
 a SHA-256 of the content the signer reads. A request is sent against this
 hash; at signing, Countersign fetches the subject again under your subject
-lock and refuses the signature if the hash moved. So the hash must cover
+lock, and if the hash moved it records no signature and marks the request
+`superseded` (the link is dead; send again for the new content). So the
+hash must cover
 exactly what the signer agrees to: the document's text and the fields it
 shows, and not an `updated_at` or a view counter that changes when nothing
 the signer reads did.
@@ -58,8 +60,11 @@ a drawn signature, `:image` (PNG bytes). The meta carries `:ip_address` and
 
 Answer `{:error, :already_signed}` when the role's line is already signed
 (by paper, or by another channel), and `{:error, :changed}` if your own
-check finds the content moved. Any error rolls the whole transaction back:
-no half-recorded signature, and the request stays pending.
+check finds the content moved. Either answer records no signature and
+marks the request `superseded`, which commits and notifies `:supersede`:
+the link is dead, and the sender sends again if a signature is still
+wanted. Any other error rolls the whole transaction back, and the request
+stays pending.
 
 Make the write conditional, so two signatures racing for one line cannot
 both land:

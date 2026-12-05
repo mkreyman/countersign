@@ -12,7 +12,7 @@ defmodule Countersign.Seal.Alg do
   # Every algorithm identifier is written with its parameters absent, as both
   # RFCs require. No RSA, ECDSA or lattice-based algorithm exists here.
 
-  @type t :: :ed25519 | {:slh_dsa, atom()}
+  @type t :: Countersign.Seal.alg()
 
   @ed25519_oid "1.3.101.112"
   @sha256 "2.16.840.1.101.3.4.2.1"

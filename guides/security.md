@@ -14,9 +14,14 @@ To report a vulnerability, see `SECURITY.md` in the repository.
   AES-256-GCM ciphertext so the one reminder can carry the same link.
 - A resend issues a new token; the old link stops working, and a signing
   page still open on it signs nothing (`{:error, :unusable}`).
-- Signing, declining, revoking, expiring and failing all drop the token.
-- A path segment that does not have the token's shape is refused before any
-  database lookup (`Countersign.Token.valid_format?/1`).
+- Signing, declining, revoking, expiring and failing clear the reminder's
+  ciphertext, so no further message can carry the link. The hash stays: a
+  dead link still opens the landing page, which names the sender and offers
+  nothing more, and a signed request's link leads, after a fresh code, to
+  the signer's copy for 30 days.
+- Every token is looked up by its hash whatever its shape, then checked
+  (`Countersign.Token.valid_format?/1`), so a malformed token costs the same
+  as an unknown one and its timing reveals nothing.
 
 **The token alone signs nothing.** A forwarded email, a link in a browser
 history or a proxy log opens the landing page, which only offers to send a
@@ -71,8 +76,10 @@ not the proxy.
   `FOR UPDATE`, re-checked as live, verified within 30 minutes, consented,
   and opened on the current token; the subject is fetched again and its
   content hash compared with the hash the request was sent against; then
-  your `c:Countersign.Signable.record_signature/4`. Any refusal rolls all of
-  it back.
+  your `c:Countersign.Signable.record_signature/4`. A moved hash, a subject
+  gone or no longer signable, or your `:changed` or `:already_signed`
+  answer records no signature and commits the request as `superseded`; any
+  other refusal rolls all of it back and the request stays pending.
 - So a signature binds a person (the address they proved), an intent (an
   explicit act on the signing page), a consent (the disclosure they
   accepted) and a content (the hash), with the IP and user agent of the
