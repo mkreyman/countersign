@@ -4,7 +4,7 @@ defmodule Countersign.Web.Admit do
   document, which sign, and the signed copy.
 
   A page is admitted only when the session entry under the config's
-  `:session_key` (put there by `Countersign.Web.LinkController.verify/2` on a
+  `:session_key` (put there by the code check of `Countersign.Web.LinkController` on a
   correct code) names the request the path's token opens, its
   `"verified_at"` is less than `Countersign.Requests.verification_seconds/0`
   old, the scope is switched on (`c:Countersign.Host.enabled?/1`), and the

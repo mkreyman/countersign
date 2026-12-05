@@ -5,10 +5,16 @@ All notable changes to this project are recorded here. The format follows
 follows [Semantic Versioning](https://semver.org/); breaking changes are
 allowed in 0.x and are marked **Breaking**.
 
-## Unreleased (0.1.0-dev)
+## Unreleased
+
+## 0.1.0 - 2026-12-05
+
+The first release on Hex.
 
 ### Added
 
+- HexDocs guides: Getting started, one page per behaviour (`Countersign.Host`,
+  `Countersign.Signable`, `Countersign.Delivery`) and the security model.
 - `Countersign.Config` `:client_ip_session_key`: the session key under which the
   host's plug keeps the signer's client IP. The signing page records that IP,
   and the socket's peer only when the session holds none, so a page served
@@ -20,7 +26,7 @@ allowed in 0.x and are marked **Breaking**.
   `mix countersign.gen.seal_keys` writes them.
 - The behaviours `Countersign.Host`, `Countersign.Signable` and
   `Countersign.Delivery`.
-- `Countersign.Config`, validated by `Config.new!/1`.
+- `Countersign.Config`, validated by `Countersign.Config.new!/1`.
 - The schemas `Countersign.Request` (`signing_requests`) and
   `Countersign.Code` (`signing_codes`), created by the idempotent, versioned
   `Countersign.Migrations` (version 1), and `mix countersign.gen.migration`.

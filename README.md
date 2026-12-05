@@ -12,13 +12,15 @@ It is a library, not a service: it runs inside your Phoenix app, on your
 Postgres, and talks to the outside world only through three behaviours you
 implement.
 
-> **Status: 0.1.0-dev.** The data model, the behaviours and the core path
+> **Status: 0.1.0.** The data model, the behaviours and the core path
 > (send, open, code, consent, sign), the sender's side (resend, revoke,
 > supersede), delivery with the daily reminder and expiry, the signing pages
-> (code, consent, review, sign, decline, copy) and the signing certificate
-> are in place. The PDF seal lands in a 0.x release that follows; see
+> (code, consent, review, sign, decline, copy), the signing certificate and
+> the PDF seal. Breaking changes are allowed in 0.x and are recorded in
 > [CHANGELOG.md](CHANGELOG.md).
-> Breaking changes are allowed in 0.x and are recorded there.
+
+The [Getting started](guides/getting-started.md) guide takes a Phoenix app
+from no Countersign to a signed document.
 
 ## How it works
 
@@ -34,12 +36,10 @@ implement.
 
 ## Installation
 
-Until the first Hex release, depend on a commit of this repository:
-
 ```elixir
 def deps do
   [
-    {:countersign, github: "mkreyman/countersign", ref: "<commit sha>"}
+    {:countersign, "~> 0.1"}
   ]
 end
 ```
@@ -94,7 +94,7 @@ defmodule MyApp.Signing do
 end
 ```
 
-`Config.new!/1` raises when a key is missing or a module does not export
+`Countersign.Config.new!/1` raises when a key is missing or a module does not export
 every callback of its behaviour, so a wiring mistake fails at boot, not at
 the first signature.
 
@@ -277,8 +277,8 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the
-[Code of Conduct](CODE_OF_CONDUCT.md).
+[Code of Conduct](https://github.com/mkreyman/countersign/blob/main/CODE_OF_CONDUCT.md).
 
 ## License
 
-Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache License 2.0; see [LICENSE](https://github.com/mkreyman/countersign/blob/main/LICENSE) and [NOTICE](https://github.com/mkreyman/countersign/blob/main/NOTICE).

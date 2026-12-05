@@ -43,6 +43,12 @@ defmodule Countersign.Seal do
   @slh_dsa_overhead 8 * 1024
   @slh_dsa_floor 40 * 1024
 
+  @typedoc """
+  A seal algorithm: `:ed25519`, or `{:slh_dsa, variant}` with one of the
+  twelve SLH-DSA parameter sets (`:slh_dsa_sha2_192s` by default).
+  """
+  @type alg :: :ed25519 | {:slh_dsa, atom()}
+
   @typedoc "A certificate's DER and the matching private key, as `:crypto` holds it."
   @type key_pair :: {cert_der :: binary(), private_key :: binary()}
 
@@ -54,7 +60,7 @@ defmodule Countersign.Seal do
           | :xref_stream
           | :no_keys
           | :contents_overflow
-          | {:key_mismatch, Alg.t()}
+          | {:key_mismatch, alg()}
           | {:unsupported, atom()}
 
   @doc """
@@ -337,7 +343,7 @@ defmodule Countersign.Seal do
   self-signed certificate with any name.
   """
   @type entry :: %{
-          alg: Alg.t(),
+          alg: alg(),
           subject: String.t(),
           certificate: binary(),
           signed_at: DateTime.t() | nil,
@@ -346,7 +352,7 @@ defmodule Countersign.Seal do
 
   @type verify_error ::
           :malformed
-          | {:digest_mismatch | :bad_signature | :certificate_mismatch | :untrusted, Alg.t()}
+          | {:digest_mismatch | :bad_signature | :certificate_mismatch | :untrusted, alg()}
 
   @doc """
   Every Ed25519 and SLH-DSA signature in `pdf`'s signature fields, in the
