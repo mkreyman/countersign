@@ -82,5 +82,5 @@ in this order:
 
 ## Code of conduct
 
-This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md). By
+This project follows the [Contributor Covenant](https://github.com/mkreyman/countersign/blob/main/CODE_OF_CONDUCT.md). By
 taking part you agree to it.

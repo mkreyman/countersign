@@ -1,7 +1,7 @@
 defmodule Countersign.MixProject do
   use Mix.Project
 
-  @version "0.1.0-dev"
+  @version "0.1.0"
   @source_url "https://github.com/mkreyman/countersign"
 
   def project do
@@ -70,18 +70,56 @@ defmodule Countersign.MixProject do
     [
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => @source_url, "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md"},
-      files: ~w(lib priv/templates .formatter.exs mix.exs README.md LICENSE NOTICE CHANGELOG.md)
+      files: ~w(lib guides .formatter.exs mix.exs README.md LICENSE NOTICE CHANGELOG.md)
     ]
   end
 
   defp docs do
     [
       main: "readme",
-      source_ref: "main",
-      extras: ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md"],
+      source_ref: "v#{@version}",
+      extras: [
+        "README.md",
+        "guides/getting-started.md",
+        "guides/host.md",
+        "guides/signable.md",
+        "guides/delivery.md",
+        "guides/security.md",
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md"
+      ],
+      groups_for_extras: [
+        Guides: ~r{guides/}
+      ],
       groups_for_modules: [
         Behaviours: [Countersign.Host, Countersign.Signable, Countersign.Delivery],
-        Schemas: [Countersign.Request, Countersign.Code],
+        Core: [
+          Countersign.Config,
+          Countersign.Requests,
+          Countersign.Request,
+          Countersign.Code,
+          Countersign.Disclosure,
+          Countersign.Migrations,
+          Countersign.Sweep,
+          Countersign.Certificate,
+          Countersign.Certificate.HTML
+        ],
+        Web: [
+          Countersign.Router,
+          Countersign.Web.Admit,
+          Countersign.Web.LinkController,
+          Countersign.Web.LinkHTML,
+          Countersign.Web.DocumentController,
+          Countersign.Web.SigningLive
+        ],
+        Workers: [
+          Countersign.Workers.Delivery,
+          Countersign.Workers.Daily,
+          Countersign.Workers.Certificate,
+          Countersign.Workers.Code
+        ],
+        Seal: [Countersign.Seal, Countersign.Seal.Cert],
         Internals: [Countersign.Token, Countersign.Hint, Countersign.Crypto]
       ]
     ]

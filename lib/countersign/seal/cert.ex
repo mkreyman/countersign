@@ -17,7 +17,7 @@ defmodule Countersign.Seal.Cert do
 
   @typedoc "What `parse/1` reads from a certificate."
   @type info :: %{
-          alg: Alg.t(),
+          alg: Countersign.Seal.alg(),
           public_key: binary(),
           subject: String.t(),
           issuer_der: binary(),
@@ -30,7 +30,7 @@ defmodule Countersign.Seal.Cert do
   now: `{cert_der, private_key}`. `subject` is the common name; `:org` adds
   an organization.
   """
-  @spec self_signed(Alg.t(), String.t(), keyword()) :: {binary(), binary()}
+  @spec self_signed(Countersign.Seal.alg(), String.t(), keyword()) :: {binary(), binary()}
   def self_signed(alg, subject, opts \\ []) do
     {public, private} = Alg.generate(alg)
     now = opts[:now] || DateTime.utc_now() |> DateTime.truncate(:second)
@@ -137,7 +137,7 @@ defmodule Countersign.Seal.Cert do
   def cert_pem(der), do: :public_key.pem_encode([{:Certificate, der, :not_encrypted}])
 
   @doc "A private key's PKCS #8 PEM."
-  @spec key_pem(Alg.t(), binary()) :: String.t()
+  @spec key_pem(Countersign.Seal.alg(), binary()) :: String.t()
   def key_pem(alg, private) do
     inner = if alg == :ed25519, do: DER.octet(private), else: private
     der = DER.seq([DER.int(0), DER.seq([DER.oid(Alg.oid(alg))]), DER.octet(inner)])
@@ -151,7 +151,7 @@ defmodule Countersign.Seal.Cert do
   otherwise. Whether the key matches the certificate is `seal/3`'s check.
   """
   @spec from_pem(String.t(), String.t()) ::
-          {:ok, {Alg.t(), {binary(), binary()}}}
+          {:ok, {Countersign.Seal.alg(), {binary(), binary()}}}
           | {:error, :bad_certificate | :bad_key | :alg_mismatch}
   def from_pem(cert_pem, key_pem) do
     with {:ok, cert_der} <- pem_der(cert_pem, :Certificate, :bad_certificate),
