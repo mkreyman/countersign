@@ -66,7 +66,8 @@ mix test
 ## Changes that also change a host application
 
 Countersign's first host, HomeCareBilling, lives in a separate repository and
-depends on the Hex release (`{:countersign, "~> 0.1"}`). A change that needs
+depends on the Hex release, pinned to a minor version (`{:countersign, "~> 0.1.0"}`),
+because 0.x minors may break. A change that needs
 both is delivered in this order:
 
 1. **Package code is written only here.** Never as a vendored copy inside a
@@ -74,9 +75,10 @@ both is delivered in this order:
 2. **The package change lands first**: a reviewed pull request on this
    repository's `main`, with its CI green, squash-merged.
 3. **Then it is released** (see [Releasing](#releasing)).
-4. **Then the host takes the release**: it raises its requirement where the
-   change needs it and runs `mix deps.update countersign`, in a commit whose
-   subject names the version.
+4. **Then the host takes the release**: a patch with `mix deps.update
+   countersign`; a new minor by raising the requirement on purpose
+   (`~> 0.2.0`) after reading its CHANGELOG entries marked **Breaking**. The
+   commit subject names the version.
 5. **While developing**, a host may point at a local checkout with a `path:`
    override, but only as an uncommitted edit to its `mix.exs`, never in a
    commit.
@@ -105,8 +107,12 @@ checked before the next one:
    it. Hex asks for the account's two-factor code on every publish:
 
    ```sh
+   git checkout v0.1.1          # main may have moved past the release commit
+   git status --short           # must print nothing
+   git rev-parse HEAD v0.1.1^{commit}   # the two lines must match
    mix hex.user whoami          # signed in on this machine? if not: mix hex.user auth
    mix hex.publish --yes        # prompts "Enter OTP code:"
+   git checkout main
    ```
 
    Where no terminal can answer the prompt (a script, an agent's shell), the
