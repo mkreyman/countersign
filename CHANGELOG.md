@@ -7,6 +7,12 @@ allowed in 0.x and are marked **Breaking**.
 
 ## Unreleased
 
+### Changed
+
+- CONTRIBUTING.md: a Releasing section (release PR, tag, publish from the tag
+  with the Hex two-factor code, checks), and hosts take the Hex release
+  pinned to a minor version (`~> 0.1.0`) instead of a git commit.
+
 ## 0.1.0 - 2026-12-05
 
 The first release on Hex.

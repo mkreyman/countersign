@@ -66,19 +66,65 @@ mix test
 ## Changes that also change a host application
 
 Countersign's first host, HomeCareBilling, lives in a separate repository and
-depends on this one by a pinned commit. A change that needs both is delivered
-in this order:
+depends on the Hex release, pinned to a minor version (`{:countersign, "~> 0.1.0"}`),
+because 0.x minors may break. A change that needs
+both is delivered in this order:
 
 1. **Package code is written only here.** Never as a vendored copy inside a
    host, and never as a `path:` dependency committed to a host's main branch.
 2. **The package change lands first**: a reviewed pull request on this
    repository's `main`, with its CI green, squash-merged.
-3. **Then the host bumps its pin** (`{:countersign, github: ..., ref: "<sha>"}`)
-   to that squash-merge commit, in a commit whose subject names the sha. The
-   host's CI fails when the pinned ref is not on this repository's `main`.
-4. **While developing**, a host may point at a local checkout with a `path:`
+3. **Then it is released** (see [Releasing](#releasing)).
+4. **Then the host takes the release**: a patch with `mix deps.update
+   countersign`; a new minor by raising the requirement on purpose
+   (`~> 0.2.0`) after reading its CHANGELOG entries marked **Breaking**. The
+   commit subject names the version.
+5. **While developing**, a host may point at a local checkout with a `path:`
    override, but only as an uncommitted edit to its `mix.exs`, never in a
    commit.
+
+## Releasing
+
+A release is cut from `main` by a package owner on Hex. Every step is
+checked before the next one:
+
+1. **The release commit**, through a reviewed pull request like any other:
+   `@version` in `mix.exs`; the "Unreleased" entries of `CHANGELOG.md` moved
+   under `## <version> - <date>`, with an empty "Unreleased" above; anything
+   new under `guides/` added to `docs/0`'s extras. Before opening it:
+   - `mix docs` prints no warning;
+   - `mix hex.build` builds with no warning and lists the files you expect
+     (it stops on a path in `package/0`'s `files` that does not exist).
+2. **Tag the squash-merge commit** and push the tag; HexDocs' source links
+   open it (`source_ref` is `v<version>`):
+
+   ```sh
+   git checkout main && git pull
+   git tag -a v0.1.1 -m "countersign 0.1.1" <merge sha>
+   git push origin v0.1.1
+   ```
+3. **Publish from the tag**, with the working tree clean and `HEAD` equal to
+   it. Hex asks for the account's two-factor code on every publish:
+
+   ```sh
+   git checkout v0.1.1          # main may have moved past the release commit
+   git status --short           # must print nothing
+   git rev-parse HEAD v0.1.1^{commit}   # the two lines must match
+   mix hex.user whoami          # signed in on this machine? if not: mix hex.user auth
+   mix hex.publish --yes        # prompts "Enter OTP code:"
+   git checkout main
+   ```
+
+   Where no terminal can answer the prompt (a script, an agent's shell), the
+   code goes in on standard input, within its 30 seconds:
+   `echo <code> | mix hex.publish --yes`. Without it the publish fails with
+   `{:auth_error, :otp_cancelled}` and nothing is published.
+4. **Check it**: `mix hex.info countersign` lists the version, and
+   hexdocs.pm/countersign serves its docs.
+
+A published version cannot be changed. Within Hex's revert window a broken
+release can be reverted (`mix hex.publish --revert <version>`); after it, the
+fix ships as the next patch version.
 
 ## Code of conduct
 
